@@ -15,7 +15,7 @@ class BaseTool(ABC):
 
 class PhotoSorter(BaseTool):
     def execute(self, args: dict = None) -> str:
-        self.console.print("\n[bold][ PhotoSorter][/bold]: Running Photo Sorrer...")
+        self.console.print("\n[bold][ PhotoSorter][/bold]: Running Photo Sorter...")
         result = subprocess.run(["python3", "photo_sorter.py"], capture_output=True, text=True)
         return result.stdout if result.stdout else "Process complete (no output)."
 

@@ -54,7 +54,7 @@ class PersonalAgentMemory:
             ids=[doc_id]
         )
         # self.console.print(f"{memoryManagerTag} Saved: {doc_id} (Category: {category})")
-        self.console.print(f"\n{memoryManagerTag} Saved: {doc_id}")
+        self.console.print(f"{memoryManagerTag} Saved: {doc_id}")
 
     def add_document(self, text: str, category: str, doc_id: str):
         """Low-level: Uses UPSERT for manual file/document ingestion."""
@@ -63,7 +63,7 @@ class PersonalAgentMemory:
             metadatas=[{"type": category}],
             ids=[doc_id]
         )
-        self.console.print(f"\n{memoryManagerTag} Embedded Document: {doc_id} (Category: {category})")
+        self.console.print(f"{memoryManagerTag} Embedded Document: {doc_id} (Category: {category})")
 
     def update_entry(self, category: str, key: str, text: str):
         """Agent-friendly surgical update for specific facts."""
@@ -73,7 +73,7 @@ class PersonalAgentMemory:
             metadatas=[{"type": category}],
             ids=[doc_id]
         )
-        self.console.print(f"\n{memoryManagerTag} Updated: {doc_id} (Category: {category})")
+        self.console.print(f"{memoryManagerTag} Updated: {doc_id} (Category: {category})")
 
     def ingest_vault(self, vault_path: str):
         """Scans a directory and all subdirectories recursively to sync with the database."""
@@ -168,7 +168,7 @@ class PersonalAgentMemory:
         Warning: This cannot be undone.
         """
         self.collection.delete()
-        self.console.print(f"\n{memoryManagerTag} [bold red]!!! ALL MEMORY HAS BEEN PURGED !!![/bold red]")
+        self.console.print(f"{memoryManagerTag} [bold red]!!! ALL MEMORY HAS BEEN PURGED !!![/bold red]")
 
 
 

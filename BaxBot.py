@@ -133,7 +133,7 @@ class BaxOrchestrator:
             full_prompt = f"{system_prompt}\n\n{stm_context}\nAssistant:"
 
             # 5. LLM Generation
-            self.ui.print_status(f"BaxBot is thinking (Step {steps+1}/{max_steps})...")
+            self.ui.print_status(f"Thinking...")
             response_data = ollama.generate(model=self.config["main_model"], prompt=full_prompt)
             response = response_data['response'].strip()
 
