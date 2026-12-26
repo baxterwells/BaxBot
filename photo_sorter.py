@@ -88,6 +88,20 @@ def get_images_from_folder(folder_path):
         image_paths.extend(glob.glob(os.path.join(folder_path, f"*{ext.upper()}")))
     return image_paths
 
+def get_unique_destination(directory, filename):
+    """
+    Checks if a file exists in the directory. If it does, appends a counter 
+    to the filename to ensure uniqueness (e.g., image_1.jpg, image_2.jpg).
+    """
+    name, ext = os.path.splitext(filename)
+    counter = 1
+    target_path = os.path.join(directory, filename)
+    
+    while os.path.exists(target_path):
+        target_path = os.path.join(directory, f"{name}_{counter}{ext}")
+        counter += 1
+    return target_path
+
 def worker_task(img_path, visual_prompt, target_subjects_list):
     filename = os.path.basename(img_path)
     try:
@@ -222,18 +236,25 @@ def main():
                                 stats["found"] += 1
                                 unique_matches = list(set(matches))
                                 for match in unique_matches:
-                                    # .title() capitalizes the first letter of every word
                                     folder_name = match.title()
                                     subject_folder = os.path.join(base_saved_folder, folder_name)
                                     if not os.path.exists(subject_folder): os.makedirs(subject_folder)
                                     
-                                    # FIX: Use the original filename (which includes the extension) 
-                                    # instead of appending ".jpg" manually.
-                                    shutil.copy2(img_path, os.path.join(subject_folder, filename))
+                                    # Use unique destination to prevent overwriting
+                                    dest_path = get_unique_destination(subject_folder, filename)
+                                    shutil.copy2(img_path, dest_path)
                                     
                                 log_writer.writerow([datetime.now(), filename, ", ".join(unique_matches), ai_desc])
                             else:
+                                # --- COPY NON-MATCHING TO 'OTHER' ---
                                 stats["skipped"] += 1
+                                other_folder = os.path.join(base_saved_folder, "Other")
+                                if not os.path.exists(other_folder): os.makedirs(other_folder)
+                                
+                                # Use unique destination to prevent overwriting
+                                dest_path = get_unique_destination(other_folder, filename)
+                                shutil.copy2(img_path, dest_path)
+                                
                                 log_writer.writerow([datetime.now(), filename, "NONE", ai_desc])
                         else:
                             print(f"\n[!] Error on {filename}: {result['error']}")
@@ -253,7 +274,7 @@ def main():
 
     print("\n==================================================")
     print("SEARCH CANCELLED" if cancelled else "MISSION COMPLETE")
-    print(f"Found: {stats['found']} | Skipped: {stats['skipped']} | Errors: {stats['errors']}")
+    print(f"Found: {stats['found']} | Other: {stats['skipped']} | Errors: {stats['errors']}")
     print(f"Results saved in: {base_saved_folder}")
     print("==================================================\n")
 
