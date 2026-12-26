@@ -20,6 +20,7 @@ pillow_heif.register_heif_opener()
 VISUAL_MODEL_NAME = "llava"
 JUDGE_MODEL_NAME = "mistral"
 SUPPORTED_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif")
+VIDEO_EXTENSIONS = (".mov", ".mp4", ".mpeg", ".mpg", ".avi", ".mkv", ".wmv", ".flv", ".webm", ".m4v")
 MAX_WORKERS = 4 
 
 def get_user_inputs():
@@ -80,52 +81,57 @@ def encode_image_to_base64(image_path):
         rgb_img.save(buffer, format="JPEG")
         return base64.b64encode(buffer.getvalue()).decode('utf-8')
 
-def get_images_from_folder(folder_path):
+def scan_folder_contents(folder_path):
     """
     Recursively crawls the directory. 
-    Filters for supported extensions and returns: (list of valid image paths, list of unsupported file paths)
+    Returns: (list of images, list of videos, list of other unsupported files)
     """
-    if not os.path.exists(folder_path): return [], []
+    if not os.path.exists(folder_path): return [], [], []
     image_paths = []
+    video_paths = []
     unsupported_paths = []
     
     print(f"--- Starting Scan of: {folder_path} ---")
     
     for root, _, files in os.walk(folder_path):
         for file in files:
-            # 1. Skip macOS sidecar files silently to avoid noise
+            # 1. Skip macOS sidecar files silently
             if file.startswith('._'):
                 continue
                 
             full_path = os.path.join(root, file)
-            # 2. Check if the file is supported
-            if file.lower().endswith(SUPPORTED_EXTENSIONS):
+            ext = file.lower()
+            
+            # 2. Check if file is Image
+            if any(ext.endswith(e) for e in SUPPORTED_EXTENSIONS):
                 image_paths.append(full_path)
+            # 3. Check if file is Video
+            elif any(ext.endswith(e) for e in VIDEO_EXTENSIONS):
+                video_paths.append(full_path)
+            # 4. Everything else
             else:
-                # 3. Add to unsupported list
                 unsupported_paths.append(full_path)
                 
-    print(f"\n[!] SCAN COMPLETE. Found {len(image_paths)} valid images and {len(unsupported_paths)} unsupported files.\n")
-    return image_paths, unsupported_paths
+    print(f"\n[!] SCAN COMPLETE:")
+    print(f"    - Valid Images: {len(image_paths)}")
+    print(f"    - Videos:        {len(video_paths)}")
+    print(f"    - Other:         {len(unsupported_paths)}\n")
+    
+    return image_paths, video_paths, unsupported_paths
 
 def get_unique_destination(directory, filename):
-    """
-    Checks if a file exists in the directory. If it does, appends a counter 
-    to the filename to ensure uniqueness (e.g., image_1.jpg, image_2.jpg).
-    """
     name, ext = os.path.splitext(filename)
     counter = 1
     target_path = os.path.join(directory, filename)
     
     while os.path.exists(target_path):
         target_path = os.path.join(directory, f"{name}_{counter}{ext}")
-        counter += 1
+        counter +=- 1
     return target_path
 
 def worker_task(img_path, visual_prompt, target_subjects_list):
     filename = os.path.basename(img_path)
     try:
-        # --- STAGE 1: VISION ---
         vision_llm = ChatOllama(model=VISUAL_MODEL_NAME)
         base64_image = encode_image_to_base64(img_path)
         message = HumanMessage(content=[
@@ -134,7 +140,6 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
         ])
         description = vision_llm.invoke([message]).content.strip().lower()
 
-        # --- STAGE 2: JUDGE ---
         judge_llm = ChatOllama(model=JUDGE_MODEL_NAME)
         judge_prompt = (
             f"You are a precise classification tool. Identify if any of these exact categories are in the description.\n\n"
@@ -148,7 +153,6 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
         
         judgment_raw = judge_llm.invoke([judge_prompt]).content.strip().lower()
         
-        # --- STAGE 3: STRICT MEMBERSHIP PARSING ---
         matches = []
         if 'none' not in judgment_raw:
             potential_matches = [m.strip() for m in judgment_raw.split(',')]
@@ -156,7 +160,6 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
                 if p in target_subjects_list:
                     matches.append(p)
 
-        # --- STAGE 4: SELECT BEST MATCH (Heuristic: Longest string is most specific) ---
         best_match = None
         if matches:
             best_match = max(matches, key=len)
@@ -190,49 +193,51 @@ def main():
         print("No search criteria provided. Exiting.")
         return
 
-    # 1. Scan for images
-    image_files, unsupported_files = get_images_from_folder(knowledge_folder)
+    # 1. Scan for images, videos, and other files
+    image_files, video_files, other_files = scan_folder_contents(knowledge_folder)
     
-    # 2. Check for unsupported files and prompt user
-    if unsupported_files:
-        # Create a temporary root for the dialog box
-        dialog_root = tk.Tk()
-        dialog_root.withdraw()
-        dialog_root.attributes("-topmost", True)
-        
-        user_wants_to_continue = messagebox.askokcancel(
-            "Notice", 
-            f"There are {len(unsupported_files)} image(s) with unsupported file types.\n"
-            f"These will be copied to an 'Unsupported Files' folder.\n\n"
-            f"Do you want to continue?"
-        )
-        
-        dialog_root.destroy()
-        
-        if not user_wants_to_continue:
-            print("Operation cancelled by user due to unsupported files.")
-            return
-
-    if not image_files: 
-        print("No valid images found in the source folder (or subfolders).")
-        return
-
     base_saved_folder = os.path.join(destination_parent, sub_folder_name)
     if not os.path.exists(base_saved_folder): 
         os.makedirs(base_saved_folder)
 
-    # --- COPY UNSUPPORTED FILES ---
-    if unsupported_files:
-        print(f"[!] Copying {len(unsupported_files)} unsupported files...")
-        unsupported_folder = os.path.join(base_saved_folder, "Unsupported Files")
-        if not os.path.exists(unsupported_folder):
-            os.makedirs(unsupported_folder)
+    # --- STEP 2: HANDLE VIDEOS (Copy to 'Videos' folder) ---
+    if video_files:
+        print(f"[!] Copying {len(video_files)} video files to 'Videos' folder...")
+        video_folder = os.path.join(base_saved_folder, "Videos")
+        if not os.path.exists(video_folder): os.makedirs(video_folder)
+        for v_path in video_files:
+            dest_path = get_unique_destination(video_folder, os.path.basename(v_path))
+            shutil.copy2(v_path, dest_path)
+        print("[!] Video copy complete.\n")
+
+    # --- STEP 3: HANDLE UNSUPPORTED/OTHER (Prompt user first) ---
+    if other_files:
+        dialog_root = tk.Tk()
+        dialog_root.withdraw()
+        dialog_root.attributes("-topmost", True)
+        user_wants_to_continue = messagebox.askokcancel(
+            "Notice", 
+            f"There are {len(other_files)} files that are neither images nor videos.\n"
+            f"These will be copied to an 'Unsupported Files' folder.\n\n"
+            f"Do you want to continue?"
+        )
+        dialog_root.destroy()
         
-        for up_path in unsupported_files:
-            up_filename = os.path.basename(up_path)
-            dest_path = get_unique_destination(unsupported_folder, up_filename)
+        if not user_wants_to_continue:
+            print("Operation cancelled by user due to unknown file types.")
+            return
+
+        print(f"[!] Copying {len(other_files)} unsupported files...")
+        unsupported_folder = os.path.join(base_saved_folder, "Unsupported Files")
+        if not os.path.exists(unsupported_folder): os.makedirs(unsupported_folder)
+        for up_path in other_files:
+            dest_path = get_unique_destination(unsupported_folder, os.path.basename(up_path))
             shutil.copy2(up_path, dest_path)
         print("[!] Unsupported files copied.\n")
+
+    if not image_files: 
+        print("No valid images found to process. Exiting.")
+        return
 
     print("\n==================================================")
     print("AI VISION-JUDGE PIPELINE (RECURSIVE MODE)")
@@ -299,18 +304,15 @@ def main():
                                 subject_folder = os.path.join(base_saved_folder, folder_name)
                                 if not os.path.exists(subject_folder): os.makedirs(subject_folder)
                                 
-                                # Use unique destination to prevent overwriting
                                 dest_path = get_unique_destination(subject_folder, filename)
                                 shutil.copy2(img_path, dest_path)
                                 
                                 log_writer.writerow([datetime.now(), filename, best_match, ai_desc])
                             else:
-                                # --- COPY NON-MATCHING TO 'OTHER' ---
                                 stats["skipped"] += 1
                                 other_folder = os.path.join(base_saved_folder, "Other")
                                 if not os.path.exists(other_folder): os.makedirs(other_folder)
                                 
-                                # Use unique destination to prevent overwriting
                                 dest_path = get_unique_destination(other_folder, filename)
                                 shutil.copy2(img_path, dest_path)
                                 
