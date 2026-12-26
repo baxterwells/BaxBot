@@ -83,12 +83,11 @@ def encode_image_to_base64(image_path):
 def get_images_from_folder(folder_path):
     """
     Recursively crawls the directory. 
-    Filters for supported extensions and prints a warning for every unsupported file found.
-    Returns: (list of image paths, count of unsupported files)
+    Filters for supported extensions and returns: (list of valid image paths, list of unsupported file paths)
     """
-    if not os.path.exists(folder_path): return [], 0
+    if not os.path.exists(folder_path): return [], []
     image_paths = []
-    unsupported_count = 0
+    unsupported_paths = []
     
     print(f"--- Starting Scan of: {folder_path} ---")
     
@@ -98,16 +97,16 @@ def get_images_from_folder(folder_path):
             if file.startswith('._'):
                 continue
                 
+            full_path = os.path.join(root, file)
             # 2. Check if the file is supported
             if file.lower().endswith(SUPPORTED_EXTENSIONS):
-                image_paths.append(os.path.join(root, file))
+                image_paths.append(full_path)
             else:
-                # 3. Log unsupported files to the terminal
-                unsupported_count += 1
-                print(f"[!] Unsupported: {file} | Total unsupported so far: {unsupported_count}")
+                # 3. Add to unsupported list
+                unsupported_paths.append(full_path)
                 
-    print(f"\n[!] SCAN COMPLETE. Total unsupported files skipped: {unsupported_count}\n")
-    return image_paths, unsupported_count
+    print(f"\n[!] SCAN COMPLETE. Found {len(image_paths)} valid images and {len(unsupported_paths)} unsupported files.\n")
+    return image_paths, unsupported_paths
 
 def get_unique_destination(directory, filename):
     """
@@ -183,7 +182,7 @@ def main():
     knowledge_folder, destination_parent, sub_folder_name, raw_input_string = get_user_inputs()
     
     if not knowledge_folder or not destination_parent: 
-        print("Operation cancelled or folder not been selected.")
+        print("Operation cancelled or folder has not been selected.")
         return
 
     target_subjects = [s.strip().lower() for s in raw_input_string.split(',') if s.strip()]
@@ -192,10 +191,10 @@ def main():
         return
 
     # 1. Scan for images
-    image_files, unsupported_count = get_images_from_folder(knowledge_folder)
+    image_files, unsupported_files = get_images_from_folder(knowledge_folder)
     
     # 2. Check for unsupported files and prompt user
-    if unsupported_count > 0:
+    if unsupported_files:
         # Create a temporary root for the dialog box
         dialog_root = tk.Tk()
         dialog_root.withdraw()
@@ -203,7 +202,9 @@ def main():
         
         user_wants_to_continue = messagebox.askokcancel(
             "Notice", 
-            f"There are {unsupported_count} image(s) that have unsupported file types. Do you want to continue?"
+            f"There are {len(unsupported_files)} image(s) with unsupported file types.\n"
+            f"These will be copied to an 'Unsupported Files' folder.\n\n"
+            f"Do you want to continue?"
         )
         
         dialog_root.destroy()
@@ -213,12 +214,25 @@ def main():
             return
 
     if not image_files: 
-        print("No images found in the source folder (or subfolders).")
+        print("No valid images found in the source folder (or subfolders).")
         return
 
     base_saved_folder = os.path.join(destination_parent, sub_folder_name)
     if not os.path.exists(base_saved_folder): 
         os.makedirs(base_saved_folder)
+
+    # --- COPY UNSUPPORTED FILES ---
+    if unsupported_files:
+        print(f"[!] Copying {len(unsupported_files)} unsupported files...")
+        unsupported_folder = os.path.join(base_saved_folder, "Unsupported Files")
+        if not os.path.exists(unsupported_folder):
+            os.makedirs(unsupported_folder)
+        
+        for up_path in unsupported_files:
+            up_filename = os.path.basename(up_path)
+            dest_path = get_unique_destination(unsupported_folder, up_filename)
+            shutil.copy2(up_path, dest_path)
+        print("[!] Unsupported files copied.\n")
 
     print("\n==================================================")
     print("AI VISION-JUDGE PIPELINE (RECURSIVE MODE)")
