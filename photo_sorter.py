@@ -156,12 +156,17 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
                 if p in target_subjects_list:
                     matches.append(p)
 
+        # --- STAGE 4: SELECT BEST MATCH (Heuristic: Longest string is most specific) ---
+        best_match = None
+        if matches:
+            best_match = max(matches, key=len)
+
         return {
             "status": "SUCCESS",
             "filename": filename,
             "img_path": img_path,
             "ai_description": description,
-            "matches": matches,
+            "best_match": best_match,
             "error": None
         }
     except Exception as e:
@@ -251,20 +256,19 @@ def main():
                         print(f"[{completed_count}/{len(image_files)}] Finished: {filename}", end="\r")
 
                         if result['status'] == "SUCCESS":
-                            matches = result['matches']
-                            if matches:
+                            best_match = result['best_match']
+                            
+                            if best_match:
                                 stats["found"] += 1
-                                unique_matches = list(set(matches))
-                                for match in unique_matches:
-                                    folder_name = match.title()
-                                    subject_folder = os.path.join(base_saved_folder, folder_name)
-                                    if not os.path.exists(subject_folder): os.makedirs(subject_folder)
-                                    
-                                    # Use unique destination to prevent overwriting
-                                    dest_path = get_unique_destination(subject_folder, filename)
-                                    shutil.copy2(img_path, dest_path)
-                                    
-                                log_writer.writerow([datetime.now(), filename, ", ".join(unique_matches), ai_desc])
+                                folder_name = best_match.title()
+                                subject_folder = os.path.join(base_saved_folder, folder_name)
+                                if not os.path.exists(subject_folder): os.makedirs(subject_folder)
+                                
+                                # Use unique destination to prevent overwriting
+                                dest_path = get_unique_destination(subject_folder, filename)
+                                shutil.copy2(img_path, dest_path)
+                                
+                                log_writer.writerow([datetime.now(), filename, best_match, ai_desc])
                             else:
                                 # --- COPY NON-MATCHING TO 'OTHER' ---
                                 stats["skipped"] += 1
