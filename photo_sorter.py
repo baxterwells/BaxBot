@@ -84,8 +84,9 @@ def get_images_from_folder(folder_path):
     """
     Recursively crawls the directory. 
     Filters for supported extensions and prints a warning for every unsupported file found.
+    Returns: (list of image paths, count of unsupported files)
     """
-    if not os.path.exists(folder_path): return []
+    if not os.path.exists(folder_path): return [], 0
     image_paths = []
     unsupported_count = 0
     
@@ -106,7 +107,7 @@ def get_images_from_folder(folder_path):
                 print(f"[!] Unsupported: {file} | Total unsupported so far: {unsupported_count}")
                 
     print(f"\n[!] SCAN COMPLETE. Total unsupported files skipped: {unsupported_count}\n")
-    return image_paths
+    return image_paths, unsupported_count
 
 def get_unique_destination(directory, filename):
     """
@@ -182,12 +183,37 @@ def main():
     knowledge_folder, destination_parent, sub_folder_name, raw_input_string = get_user_inputs()
     
     if not knowledge_folder or not destination_parent: 
-        print("Operation cancelled or folder not selected.")
+        print("Operation cancelled or folder not been selected.")
         return
 
     target_subjects = [s.strip().lower() for s in raw_input_string.split(',') if s.strip()]
     if not target_subjects: 
         print("No search criteria provided. Exiting.")
+        return
+
+    # 1. Scan for images
+    image_files, unsupported_count = get_images_from_folder(knowledge_folder)
+    
+    # 2. Check for unsupported files and prompt user
+    if unsupported_count > 0:
+        # Create a temporary root for the dialog box
+        dialog_root = tk.Tk()
+        dialog_root.withdraw()
+        dialog_root.attributes("-topmost", True)
+        
+        user_wants_to_continue = messagebox.askokcancel(
+            "Notice", 
+            f"There are {unsupported_count} image(s) that have unsupported file types. Do you want to continue?"
+        )
+        
+        dialog_root.destroy()
+        
+        if not user_wants_to_continue:
+            print("Operation cancelled by user due to unsupported files.")
+            return
+
+    if not image_files: 
+        print("No images found in the source folder (or subfolders).")
         return
 
     base_saved_folder = os.path.join(destination_parent, sub_folder_name)
@@ -199,11 +225,6 @@ def main():
     print(f"Vision: {VISUAL_MODEL_NAME} | Judge: {JUDGE_MODEL_NAME}")
     print("==================================================")
     
-    image_files = get_images_from_folder(knowledge_folder)
-    if not image_files: 
-        print("No images found in the source folder (or subfolders).")
-        return
-
     print(f"\n[!] SEARCHING FOR: {', '.join(target_subjects)}")
     print(f"[!] PROCESSING {len(image_files)} IMAGES...\n")
 
