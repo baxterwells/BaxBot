@@ -81,11 +81,19 @@ def encode_image_to_base64(image_path):
         return base64.b64encode(buffer.getvalue()).decode('utf-8')
 
 def get_images_from_folder(folder_path):
+    """
+    Uses os.walk to recursively find all images in the chosen folder 
+    and all of its sub-folders, while ignoring macOS sidecar files (._).
+    """
     if not os.path.exists(folder_path): return []
     image_paths = []
-    for ext in SUPPORTED_EXTENSIONS:
-        image_paths.extend(glob.glob(os.path.join(folder_path, f"*{ext}")))
-        image_paths.extend(glob.glob(os.path.join(folder_path, f"*{ext.upper()}")))
+    
+    for root, _, files in os.walk(folder_path):
+        for file in files:
+            # FIX: Check if the file is a supported extension AND not a macOS sidecar file
+            if file.lower().endswith(SUPPORTED_EXTENSIONS) and not file.startswith('._'):
+                image_paths.append(os.path.join(root, file))
+                
     return image_paths
 
 def get_unique_destination(directory, filename):
@@ -170,13 +178,13 @@ def main():
         os.makedirs(base_saved_folder)
 
     print("\n==================================================")
-    print("AI VISION-JUDGE PIPELINE (STRICT MODE)")
+    print("AI VISION-JUDGE PIPELINE (RECURSIVE MODE)")
     print(f"Vision: {VISUAL_MODEL_NAME} | Judge: {JUDGE_MODEL_NAME}")
     print("==================================================")
     
     image_files = get_images_from_folder(knowledge_folder)
     if not image_files: 
-        print("No images found in the source folder.")
+        print("No images found in the source folder (or subfolders).")
         return
 
     print(f"\n[!] SEARCHING FOR: {', '.join(target_subjects)}")
