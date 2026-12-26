@@ -226,7 +226,11 @@ def main():
                                     folder_name = match.title()
                                     subject_folder = os.path.join(base_saved_folder, folder_name)
                                     if not os.path.exists(subject_folder): os.makedirs(subject_folder)
-                                    shutil.copy2(img_path, os.path.join(subject_folder, f"{filename}.jpg"))
+                                    
+                                    # FIX: Use the original filename (which includes the extension) 
+                                    # instead of appending ".jpg" manually.
+                                    shutil.copy2(img_path, os.path.join(subject_folder, filename))
+                                    
                                 log_writer.writerow([datetime.now(), filename, ", ".join(unique_matches), ai_desc])
                             else:
                                 stats["skipped"] += 1
