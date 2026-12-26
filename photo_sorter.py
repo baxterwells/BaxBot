@@ -26,20 +26,38 @@ def get_user_inputs():
     root = tk.Tk()
     root.withdraw()
     root.attributes("-topmost", True)
+    
     source_folder = None
-    output_name = "Sorted Photos"
+    destination_parent = None
+    sub_folder_name = "Sorted Photos"
     target_subjects_input = ""
+    
     try:
+        # 1. Select Source
         source_folder = filedialog.askdirectory(title="Select the folder containing images you want to sort")
-        if source_folder:
-            name_input = simpledialog.askstring("Folder Name", "What should the master results folder be named?", initialvalue=output_name)
-            if name_input: output_name = name_input
-            keywords_input = simpledialog.askstring("Search Criteria", "What are you looking for? (e.g., 'brown dog, blue car')", initialvalue="")
-            if keywords_input: target_subjects_input = keywords_input
+        if not source_folder:
+            return None, None, None, None
+
+        # 2. Select Destination Parent
+        destination_parent = filedialog.askdirectory(title="Select the folder WHERE YOU WANT TO STORE the results")
+        if not destination_parent:
+            return None, None, None, None
+
+        # 3. Name the sub-folder inside that destination
+        name_input = simpledialog.askstring("Folder Name", "What should the master results folder be named?", initialvalue=sub_folder_name)
+        if name_input: 
+            sub_folder_name = name_input
+
+        # 4. Search criteria
+        keywords_input = simpledialog.askstring("Search Criteria", "What are you looking for? (e.g., 'brown dog, blue car')", initialvalue="")
+        if keywords_input: 
+            target_subjects_input = keywords_input
+            
     finally:
         root.quit()
         root.destroy()
-    return source_folder, output_name, target_subjects_input
+        
+    return source_folder, destination_parent, sub_folder_name, target_subjects_input
 
 def create_cancel_window():
     cancel_state = {"requested": False}
@@ -97,13 +115,9 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
         judgment_raw = judge_llm.invoke([judge_prompt]).content.strip().lower()
         
         # --- STAGE 3: STRICT MEMBERSHIP PARSING ---
-        # This is the fix. We only accept words that are EXACTLY in your target list.
         matches = []
-        # First, ignore the 'none' signal
         if 'none' not in judgment_raw:
-            # Split by comma and clean up
             potential_matches = [m.strip() for m in judgment_raw.split(',')]
-            # Only keep the match if it is an EXACT match to one of your input words
             for p in potential_matches:
                 if p in target_subjects_list:
                     matches.append(p)
@@ -126,14 +140,20 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
         }
 
 def main():
-    knowledge_folder, saved_folder_name, raw_input_string = get_user_inputs()
-    if not knowledge_folder: return
+    knowledge_folder, destination_parent, sub_folder_name, raw_input_string = get_user_inputs()
+    
+    if not knowledge_folder or not destination_parent: 
+        print("Operation cancelled or folder not selected.")
+        return
 
     target_subjects = [s.strip().lower() for s in raw_input_string.split(',') if s.strip()]
-    if not target_subjects: return
+    if not target_subjects: 
+        print("No search criteria provided. Exiting.")
+        return
 
-    base_saved_folder = os.path.join(os.getcwd(), saved_folder_name)
-    if not os.path.exists(base_saved_folder): os.makedirs(base_saved_folder)
+    base_saved_folder = os.path.join(destination_parent, sub_folder_name)
+    if not os.path.exists(base_saved_folder): 
+        os.makedirs(base_saved_folder)
 
     print("\n==================================================")
     print("AI VISION-JUDGE PIPELINE (STRICT MODE)")
@@ -141,7 +161,9 @@ def main():
     print("==================================================")
     
     image_files = get_images_from_folder(knowledge_folder)
-    if not image_files: return
+    if not image_files: 
+        print("No images found in the source folder.")
+        return
 
     print(f"\n[!] SEARCHING FOR: {', '.join(target_subjects)}")
     print(f"[!] PROCESSING {len(image_files)} IMAGES...\n")
@@ -200,7 +222,9 @@ def main():
                                 stats["found"] += 1
                                 unique_matches = list(set(matches))
                                 for match in unique_matches:
-                                    subject_folder = os.path.join(base_saved_folder, match)
+                                    # .title() capitalizes the first letter of every word
+                                    folder_name = match.title()
+                                    subject_folder = os.path.join(base_saved_folder, folder_name)
                                     if not os.path.exists(subject_folder): os.makedirs(subject_folder)
                                     shutil.copy2(img_path, os.path.join(subject_folder, f"{filename}.jpg"))
                                 log_writer.writerow([datetime.now(), filename, ", ".join(unique_matches), ai_desc])
