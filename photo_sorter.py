@@ -21,6 +21,7 @@ VISUAL_MODEL_NAME = "llava"
 JUDGE_MODEL_NAME = "mistral"
 SUPPORTED_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif")
 VIDEO_EXTENSIONS = (".mov", ".mp4", ".mpeg", ".mpg", ".avi", ".mkv", ".wmv", ".flv", ".webm", ".m4v")
+GIF_EXTENSIONS = (".gif",)
 MAX_WORKERS = 4 
 
 def get_user_inputs():
@@ -84,18 +85,19 @@ def encode_image_to_base64(image_path):
 def scan_folder_contents(folder_path):
     """
     Recursively crawls the directory. 
-    Returns: (list of images, list of videos, list of other unsupported files)
+    Returns: (list of images, list of videos, list of gifs, list of other unsupported files)
     """
-    if not os.path.exists(folder_path): return [], [], []
+    if not os.path.exists(folder_path): return [], [], [], []
     image_paths = []
     video_paths = []
+    gif_paths = []
     unsupported_paths = []
     
     print(f"--- Starting Scan of: {folder_path} ---")
     
     for root, _, files in os.walk(folder_path):
         for file in files:
-            # 1. Skip macOS sidecar files silently
+            # 1. Skip macOS sidecar files
             if file.startswith('._'):
                 continue
                 
@@ -108,16 +110,20 @@ def scan_folder_contents(folder_path):
             # 3. Check if file is Video
             elif any(ext.endswith(e) for e in VIDEO_EXTENSIONS):
                 video_paths.append(full_path)
-            # 4. Everything else
+            # 4. Check if file is GIF
+            elif any(ext.endswith(e) for e in GIF_EXTENSIONS):
+                gif_paths.append(full_path)
+            # 5. Everything else
             else:
                 unsupported_paths.append(full_path)
                 
     print(f"\n[!] SCAN COMPLETE:")
     print(f"    - Valid Images: {len(image_paths)}")
     print(f"    - Videos:        {len(video_paths)}")
+    print(f"    - GIFs:          {len(gif_paths)}")
     print(f"    - Other:         {len(unsupported_paths)}\n")
     
-    return image_paths, video_paths, unsupported_paths
+    return image_paths, video_paths, gif_paths, unsupported_paths
 
 def get_unique_destination(directory, filename):
     name, ext = os.path.splitext(filename)
@@ -126,7 +132,7 @@ def get_unique_destination(directory, filename):
     
     while os.path.exists(target_path):
         target_path = os.path.join(directory, f"{name}_{counter}{ext}")
-        counter +=- 1
+        counter += 1
     return target_path
 
 def worker_task(img_path, visual_prompt, target_subjects_list):
@@ -193,14 +199,14 @@ def main():
         print("No search criteria provided. Exiting.")
         return
 
-    # 1. Scan for images, videos, and other files
-    image_files, video_files, other_files = scan_folder_contents(knowledge_folder)
+    # 1. Scan for images, videos, gifs, and other files
+    image_files, video_files, gif_files, other_files = scan_folder_contents(knowledge_folder)
     
     base_saved_folder = os.path.join(destination_parent, sub_folder_name)
     if not os.path.exists(base_saved_folder): 
         os.makedirs(base_saved_folder)
 
-    # --- STEP 2: HANDLE VIDEOS (Copy to 'Videos' folder) ---
+    # --- STEP 2: HANDLE VIDEOS ---
     if video_files:
         print(f"[!] Copying {len(video_files)} video files to 'Videos' folder...")
         video_folder = os.path.join(base_saved_folder, "Videos")
@@ -210,14 +216,24 @@ def main():
             shutil.copy2(v_path, dest_path)
         print("[!] Video copy complete.\n")
 
-    # --- STEP 3: HANDLE UNSUPPORTED/OTHER (Prompt user first) ---
+    # --- STEP 3: HANDLE GIFS ---
+    if gif_files:
+        print(f"[!] Copying {len(gif_files)} GIF files to 'GIFs' folder...")
+        gif_folder = os.path.join(base_saved_folder, "GIFs")
+        if not os.path.exists(gif_folder): os.makedirs(gif_folder)
+        for g_path in gif_files:
+            dest_path = get_unique_destination(gif_folder, os.path.basename(g_path))
+            shutil.copy2(g_path, dest_path)
+        print("[!] GIF copy complete.\n")
+
+    # --- STEP 4: HANDLE UNSUPPORTED/OTHER (Prompt user first) ---
     if other_files:
         dialog_root = tk.Tk()
         dialog_root.withdraw()
         dialog_root.attributes("-topmost", True)
         user_wants_to_continue = messagebox.askokcancel(
             "Notice", 
-            f"There are {len(other_files)} files that are neither images nor videos.\n"
+            f"There are {len(other_files)} files that are neither images, videos, nor gifs.\n"
             f"These will be copied to an 'Unsupported Files' folder.\n\n"
             f"Do you want to continue?"
         )
