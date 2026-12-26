@@ -82,18 +82,30 @@ def encode_image_to_base64(image_path):
 
 def get_images_from_folder(folder_path):
     """
-    Uses os.walk to recursively find all images in the chosen folder 
-    and all of its sub-folders, while ignoring macOS sidecar files (._).
+    Recursively crawls the directory. 
+    Filters for supported extensions and prints a warning for every unsupported file found.
     """
     if not os.path.exists(folder_path): return []
     image_paths = []
+    unsupported_count = 0
+    
+    print(f"--- Starting Scan of: {folder_path} ---")
     
     for root, _, files in os.walk(folder_path):
         for file in files:
-            # FIX: Check if the file is a supported extension AND not a macOS sidecar file
-            if file.lower().endswith(SUPPORTED_EXTENSIONS) and not file.startswith('._'):
-                image_paths.append(os.path.join(root, file))
+            # 1. Skip macOS sidecar files silently to avoid noise
+            if file.startswith('._'):
+                continue
                 
+            # 2. Check if the file is supported
+            if file.lower().endswith(SUPPORTED_EXTENSIONS):
+                image_paths.append(os.path.join(root, file))
+            else:
+                # 3. Log unsupported files to the terminal
+                unsupported_count += 1
+                print(f"[!] Unsupported: {file} | Total unsupported so far: {unsupported_count}")
+                
+    print(f"\n[!] SCAN COMPLETE. Total unsupported files skipped: {unsupported_count}\n")
     return image_paths
 
 def get_unique_destination(directory, filename):
