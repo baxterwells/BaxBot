@@ -24,6 +24,10 @@ VIDEO_EXTENSIONS = (".mov", ".mp4", ".mpeg", ".mpg", ".avi", ".mkv", ".wmv", ".f
 GIF_EXTENSIONS = (".gif",)
 MAX_WORKERS = 4 
 
+# TOKEN LIMITS to prevent infinite loops
+VISUAL_TOKEN_LIMIT = 512  # Enough for a detailed description
+JUDGE_TOKEN_LIMIT = 20    # Very strict, as it should only return one word/category
+
 def get_user_inputs():
     root = tk.Tk()
     root.withdraw()
@@ -97,23 +101,18 @@ def scan_folder_contents(folder_path):
     
     for root, _, files in os.walk(folder_path):
         for file in files:
-            # 1. Skip macOS sidecar files
             if file.startswith('._'):
                 continue
                 
             full_path = os.path.join(root, file)
             ext = file.lower()
             
-            # 2. Check if file is Image
             if any(ext.endswith(e) for e in SUPPORTED_EXTENSIONS):
                 image_paths.append(full_path)
-            # 3. Check if file is Video
             elif any(ext.endswith(e) for e in VIDEO_EXTENSIONS):
                 video_paths.append(full_path)
-            # 4. Check if file is GIF
             elif any(ext.endswith(e) for e in GIF_EXTENSIONS):
                 gif_paths.append(full_path)
-            # 5. Everything else
             else:
                 unsupported_paths.append(full_path)
                 
@@ -138,7 +137,8 @@ def get_unique_destination(directory, filename):
 def worker_task(img_path, visual_prompt, target_subjects_list):
     filename = os.path.basename(img_path)
     try:
-        vision_llm = ChatOllama(model=VISUAL_MODEL_NAME)
+        # --- STAGE 1: VISION (With Token Limit) ---
+        vision_llm = ChatOllama(model=VISUAL_MODEL_NAME, num_predict=VISUAL_TOKEN_LIMIT)
         base64_image = encode_image_to_base64(img_path)
         message = HumanMessage(content=[
             {"type": "text", "text": visual_prompt},
@@ -146,11 +146,10 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
         ])
         description = vision_llm.invoke([message]).content.strip().lower()
 
-        judge_llm = ChatOllama(model=JUDGE_MODEL_NAME)
+        # --- STAGE 2: JUDGE (With Token Limit) ---
+        judge_llm = ChatOllama(model=JUDGE_MODEL_NAME, num_predict=JUDGE_TOKEN_LIMIT)
         
-        # --- IMPROVED PROMPT START ---
-        # We changed the role to 'expert classifier' and told it to map 'concepts' 
-        # rather than looking for 'exact keywords'.
+        # Improved Semantic Prompt
         judge_prompt = (
             f"You are an expert image classification engine. Your task is to analyze a description "
             f"and determine which of the provided categories it best fits into.\n\n"
@@ -162,14 +161,11 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
             f"CATEGORIES: {', '.join(target_subjects_list)}\n"
             f"DESCRIPTION: {description}"
         )
-        # --- IMPROVED PROMPT END ---
         
         judgment_raw = judge_llm.invoke([judge_prompt]).content.strip().lower()
         
         matches = []
         if 'none' not in judgment_raw:
-            # We still split by comma just in case the model provides a list, 
-            # but the new prompt encourages a single best fit.
             potential_matches = [m.strip() for m in judgment_raw.split(',')]
             for p in potential_matches:
                 if p in target_subjects_list:
@@ -177,7 +173,6 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
 
         best_match = None
         if matches:
-            # We keep this logic as a safety net, though the prompt now asks for the best fit.
             best_match = max(matches, key=len)
 
         return {
@@ -197,7 +192,6 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
             "error": str(e)
         }
 
-
 def main():
     knowledge_folder, destination_parent, sub_folder_name, raw_input_string = get_user_inputs()
     
@@ -210,7 +204,6 @@ def main():
         print("No search criteria provided. Exiting.")
         return
 
-    # 1. Scan for images, videos, gifs, and other files
     image_files, video_files, gif_files, other_files = scan_folder_contents(knowledge_folder)
     
     base_saved_folder = os.path.join(destination_parent, sub_folder_name)
@@ -237,7 +230,7 @@ def main():
             shutil.copy2(g_path, dest_path)
         print("[!] GIF copy complete.\n")
 
-    # --- STEP 4: HANDLE UNSUPPORTED/OTHER (Prompt user first) ---
+    # --- STEP 4: HANDLE UNSUPPORTED/OTHER ---
     if other_files:
         dialog_root = tk.Tk()
         dialog_root.withdraw()
