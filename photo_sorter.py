@@ -147,20 +147,29 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
         description = vision_llm.invoke([message]).content.strip().lower()
 
         judge_llm = ChatOllama(model=JUDGE_MODEL_NAME)
+        
+        # --- IMPROVED PROMPT START ---
+        # We changed the role to 'expert classifier' and told it to map 'concepts' 
+        # rather than looking for 'exact keywords'.
         judge_prompt = (
-            f"You are a precise classification tool. Identify if any of these exact categories are in the description.\n\n"
+            f"You are an expert image classification engine. Your task is to analyze a description "
+            f"and determine which of the provided categories it best fits into.\n\n"
             f"RULES:\n"
-            f"1. Return ONLY the exact keywords from the list below if they are found.\n"
-            f"2. If NO match is found, you MUST respond with exactly one word: 'none'.\n"
-            f"3. DO NOT provide explanations, parentheses, or any extra text.\n\n"
+            f"1. Use semantic reasoning: map descriptions to categories even if the exact words are not present "
+            f"(e.g., if the description mentions a 'puppy', it belongs in the 'dog' category).\n"
+            f"2. If the description does not clearly match any of the provided categories, you MUST respond with exactly one word: 'none'.\n"
+            f"3. Your response must be ONLY the name of the category or the word 'none'. Do not provide explanations or extra text.\n\n"
             f"CATEGORIES: {', '.join(target_subjects_list)}\n"
             f"DESCRIPTION: {description}"
         )
+        # --- IMPROVED PROMPT END ---
         
         judgment_raw = judge_llm.invoke([judge_prompt]).content.strip().lower()
         
         matches = []
         if 'none' not in judgment_raw:
+            # We still split by comma just in case the model provides a list, 
+            # but the new prompt encourages a single best fit.
             potential_matches = [m.strip() for m in judgment_raw.split(',')]
             for p in potential_matches:
                 if p in target_subjects_list:
@@ -168,6 +177,7 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
 
         best_match = None
         if matches:
+            # We keep this logic as a safety net, though the prompt now asks for the best fit.
             best_match = max(matches, key=len)
 
         return {
@@ -186,6 +196,7 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
             "ai_description": str(e),
             "error": str(e)
         }
+
 
 def main():
     knowledge_folder, destination_parent, sub_folder_name, raw_input_string = get_user_inputs()
