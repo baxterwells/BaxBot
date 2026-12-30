@@ -50,9 +50,7 @@ class StateTracker:
             conn.commit()
 
     def add_files_from_scan(self, file_list):
-        """Adds files as PENDING if they don't exist in the DB."""
         with sqlite3.connect(self.db_path) as conn:
-            # We use INSERT OR IGNORE so we don't overwrite progress on existing files
             conn.executemany(
                 "INSERT OR IGNORE INTO files (path, filename, status) VALUES (?, ?, ?)",
                 [(f, os.path.basename(f), 'PENDING') for f in file_list]
@@ -91,17 +89,41 @@ def get_user_inputs():
     root = tk.Tk()
     root.withdraw()
     root.attributes("-topmost", True)
+    
+    source_folder = None
+    destination_parent = None
+    sub_folder_name = "Sorted Photos"
+    target_subjects_input = ""
+    db_dir = None
+    
     try:
-        source_folder = filedialog.askdirectory(title="Select Source Folder")
-        if not source_folder: return None, None, None, None
-        destination_parent = filedialog.askdirectory(title="Select Destination Parent")
-        if not destination_parent: return None, None, None, None
-        sub_folder_name = simpledialog.askstring("Folder Name", "Master folder name?", initialvalue="Sorted Photos")
-        if not sub_folder_name: sub_folder_name = "Sorted Photos"
-        target_subjects_input = simpledialog.askstring("Search Criteria", "Keywords (e.g. 'dog, car')", initialvalue="")
-        return source_folder, destination_parent, sub_folder_name, target_subjects_input
+        # 1. Select Source
+        source_folder = filedialog.askdirectory(title="Select the folder containing images you want to sort")
+        if not source_folder: return None, None, None, None, None
+
+        # 2. Select Destination Parent
+        destination_parent = filedialog.askdirectory(title="Select the folder WHERE YOU WANT TO STORE the results")
+        if not destination_parent: return None, None, None, None, None
+
+        # 3. Name the sub-folder
+        name_input = simpledialog.askstring("Folder Name", "What should the master results folder be named?", initialvalue=sub_folder_name)
+        if name_input: 
+            sub_folder_name = name_input
+
+        # 4. Search criteria
+        keywords_input = simpledialog.askstring("Search Criteria", "What are you looking for? (e.g., 'brown dog, blue car')", initialvalue="")
+        if keywords_input: 
+            target_subjects_input = keywords_input
+            
+        # 5. Select Database Directory
+        db_dir = filedialog.askdirectory(title="Select the folder WHERE THE DATABASES should live")
+        if not db_dir: return None, None, None, None, None
+            
     finally:
+        root.quit()
         root.destroy()
+        
+    return source_folder, destination_parent, sub_folder_name, target_subjects_input, db_dir
 
 def create_cancel_window():
     cancel_state = {"requested": False}
@@ -143,6 +165,7 @@ def get_unique_destination(directory, filename):
     target_path = os.path.join(directory, filename)
     while os.path.exists(target_path):
         target_path = os.path.join(directory, f"{name}_{counter}{ext}")
+        counter +=- 1
         counter += 1
     return target_path
 
@@ -184,45 +207,78 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
         return {"status": "ERROR", "filename": filename, "img_path": img_path, "ai_description": str(e)}
 
 def main():
-    knowledge_folder, destination_parent, sub_folder_name, raw_input_string = get_user_inputs()
-    if not knowledge_folder or not destination_parent: return
+    knowledge_folder, destination_parent, sub_folder_name, raw_input_string, db_dir = get_user_inputs()
+    
+    if not knowledge_folder or not destination_parent or not db_dir: 
+        print("Operation cancelled or a required folder was not selected.")
+        return
 
     target_subjects = [s.strip().lower() for s in raw_input_string.split(',') if s.strip()]
-    if not target_subjects: return
+    if not target_subjects: 
+        print("No search criteria provided. Exiting.")
+        return
 
     image_files, video_files, gif_files, other_files = scan_folder_contents(knowledge_folder)
     base_saved_folder = os.path.join(destination_parent, sub_folder_name)
-    if not os.path.exists(base_saved_folder): os.makedirs(base_saved_folder)
+    if not os.path.exists(base_saved_folder): 
+        os.makedirs(base_saved_folder)
 
-    # --- PRE-PROCESS VIDEOS/GIFS (Non-AI) ---
-    for folder_type, files, folder_name in [("Videos", video_files, "Videos"), ("GIFs", gif_files, "GIFs")]:
-        if files:
-            target_dir = os.path.join(base_saved_folder, folder_name)
-            if not os.path.exists(target_dir): os.makedirs(target_dir)
-            for f in files:
-                shutil.copy2(f, get_unique_destination(target_dir, os.path.basename(f)))
+    # --- STEP 2: HANDLE VIDEOS ---
+    if video_files:
+        video_folder = os.path.join(base_saved_folder, "Videos")
+        if not os.path.exists(video_folder): os.makedirs(video_folder)
+        for v_path in video_files:
+            shutil.copy2(v_path, get_unique_destination(video_folder, os.path.basename(v_path)))
 
-    # --- INITIALIZE STATE TRACKER ---
-    # The .db file stays in the same folder as the script
-    db_name = f"sort_state_{os.path.basename(knowledge_folder.rstrip('/'))}.db"
-    tracker = StateTracker(db_name)
+    # --- STEP 3: HANDLE GIFS ---
+    if gif_files:
+        gif_folder = os.path.join(base_saved_folder, "GIFs")
+        if not os.path.exists(gif_folder): os.makedirs(gif_folder)
+        for g_path in gif_files:
+            shutil.copy2(g_path, get_unique_destination(gif_folder, os.path.basename(g_path)))
+
+    # --- STEP 4: HANDLE UNSUPPORTED ---
+    if other_files:
+        dialog_root = tk.Tk()
+        dialog_root.withdraw()
+        dialog_root.attributes("-topmost", True)
+        user_wants_to_continue = messagebox.askokcancel("Notice", f"Copy {len(other_files)} unsupported files to 'Unsupported' folder?")
+        dialog_root.destroy()
+        if user_wants_to_continue:
+            unsupported_folder = os.path.join(base_saved_folder, "Unsupported Files")
+            if not os.path.exists(unsupported_folder): os.makedirs(unsupported_folder)
+            for up_path in other_files:
+                shutil.copy2(up_path, get_unique_destination(unsupported_folder, os.path.basename(up_path)))
+
+    if not image_files: 
+        print("No valid images found. Exiting.")
+        return
+
+    # --- STATE TRACKER INITIALIZATION ---
+    # Construct absolute path to the database inside the user-selected db_dir
+    db_filename = f"sort_state_{os.path.basename(knowledge_folder.rstrip('/'))}.db"
+    full_db_path = os.path.join(db_dir, db_filename)
+    
+    print(f"[!] Initializing Database: {full_db_path}")
+    tracker = StateTracker(full_db_path)
     
     print(f"[!] Ingesting {len(image_files)} files into manifest...")
     tracker.add_files_from_scan(image_files)
     
-    # Get the actual queue (files that are not yet processed)
     queue = tracker.get_pending_files()
     
     if not queue:
-        print("[!] No new images to process. All files are already sorted.")
+        print("[!] No new images to process. All files are already processed/sorted.")
         return
 
-    print(f"\n==================================================")
+    print("\n==================================================")
     print(f"QUEUE SIZE: {len(queue)} | TOTAL KNOWN: {len(image_files)}")
-    print(f"==================================================\n")
+    print(f"Vision: {VISUAL_MODEL_NAME} | Judge: {JUDGE_MODEL_NAME}")
+    print("==================================================")
+    print(f"[!] SEARCHING FOR: {', '.join(target_subjects)}\n")
 
     vision_prompt = "Provide a detailed description of this image. Include colors, specific objects, and their characteristics."
-    
+
     pool = multiprocessing.Pool(processes=MAX_WORKERS)
     cancel_window, cancel_state = create_cancel_window()
     
@@ -236,14 +292,14 @@ def main():
         while async_results:
             cancel_window.update()
             if cancel_state["requested"]:
-                print("\n[!] Cancellation Requested.")
+                print("\n[!] Cancellation Requested. Terminating processes...")
                 break
 
-            for i in range(len(_ := async_results) - 1, -1, -1):
+            for i in range(len(async_results) - 1, -1, -1):
                 result_obj = async_results[i]
                 if result_obj.ready():
                     result = result_obj.get()
-                    async_results.pop(i)
+                    async_results.pop(i) 
                     completed_count += 1
                     
                     filename = result['filename']
@@ -257,7 +313,7 @@ def main():
                             subject_folder = os.path.join(base_saved_folder, folder_name)
                             if not os.path.exists(subject_folder): os.makedirs(subject_folder)
                             shutil.copy2(img_path, get_unique_destination(subject_folder, filename))
-                            tracker.mark_success(img_path, best_match, ai_desc)
+                            tracker.mark_success(img__path, best_match, ai_desc)
                         else:
                             other_folder = os.path.join(base_saved_folder, "Other")
                             if not os.path.exists(other_folder): os.makedirs(other_folder)
@@ -282,9 +338,10 @@ def main():
 
     final_stats = tracker.get_stats()
     print("\n==================================================")
-    print(f"PROCESS COMPLETE")
-    print(f"Current Stats: {final_stats}")
+    print("MISSION COMPLETE" if not cancel_state["requested"] else "SEARCH CANCELLED")
+    print(f"Stats: {final_stats}")
     print(f"Results saved in: {base_saved_folder}")
+    print(f"Database located at: {full_db_path}")
     print("==================================================\n")
 
 if __name__ == "__main__":
