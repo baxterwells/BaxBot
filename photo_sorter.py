@@ -99,24 +99,29 @@ def get_user_inputs():
     
     try:
         # 1. Select Source
+        messagebox.showinfo("Step 1", "In the next window, select the folder containing images you want to sort.")
         source_folder = filedialog.askdirectory(title="Select the folder containing images you want to sort")
         if not source_folder: return None, None, None, None, None
 
         # 2. Select Destination Parent
+        messagebox.showinfo("Step 2", "In the next window, select the folder WHERE YOU WANT TO STORE the results.")
         destination_parent = filedialog.askdirectory(title="Select the folder WHERE YOU WANT TO STORE the results")
         if not destination_parent: return None, None, None, None, None
 
         # 3. Name the sub-folder
+        messagebox.showinfo("Step 3", "In the next window, enter the name for your results folder.")
         name_input = simpledialog.askstring("Folder Name", "What should the master results folder be named?", initialvalue=sub_folder_name)
         if name_input: 
             sub_folder_name = name_input
 
         # 4. Search criteria
+        messagebox.showinfo("Step 4", "In the next window, enter your search criteria (e.g., 'brown dog, blue car').")
         keywords_input = simpledialog.askstring("Search Criteria", "What are you looking for? (e.g., 'brown dog, blue car')", initialvalue="")
         if keywords_input: 
             target_subjects_input = keywords_input
             
         # 5. Select Database Directory
+        messagebox.showinfo("Step 5", "In the next window, select the folder WHERE THE DATABASES should live.")
         db_dir = filedialog.askdirectory(title="Select the folder WHERE THE DATABASES should live")
         if not db_dir: return None, None, None, None, None
             
@@ -166,7 +171,6 @@ def get_unique_destination(directory, filename):
     target_path = os.path.join(directory, filename)
     while os.path.exists(target_path):
         target_path = os.path.join(directory, f"{name}_{counter}{ext}")
-        counter +=-1
         counter += 1
     return target_path
 
@@ -213,7 +217,7 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
             "best_match": best_match
         }
     except Exception as e:
-        # DETECT TOKEN LIMIT ERRORS: Check if the error message implies a token/context issue
+        # DETECT TOKEN LIMIT ERRORS
         error_msg = str(e).lower()
         token_keywords = ["token", "limit", "context", "length", "exceeded"]
         is_token_limit_error = any(kw in error_msg for kw in token_keywords)
