@@ -4,6 +4,7 @@ import glob
 import shutil
 import io
 import csv
+import sqlite3
 import tkinter as tk
 from tkinter import filedialog, simpledialog, messagebox
 from datetime import datetime
@@ -24,46 +25,83 @@ VIDEO_EXTENSIONS = (".mov", ".mp4", ".mpeg", ".mpg", ".avi", ".mkv", ".wmv", ".f
 GIF_EXTENSIONS = (".gif",)
 MAX_WORKERS = 4 
 
-# TOKEN LIMITS to prevent infinite loops
-VISUAL_TOKEN_LIMIT = 512  # Enough for a detailed description
-JUDGE_TOKEN_LIMIT = 20    # Very strict, as it should only return one word/category
+VISUAL_TOKEN_LIMIT = 512
+JUDGE_TOKEN_LIMIT = 20
+
+# --- STATE MANAGEMENT ---
+
+class StateTracker:
+    """Handles the SQLite database for tracking file progress."""
+    def __init__(self, db_path):
+        self.db_path = db_path
+        self._init_db()
+
+    def _init_db(self):
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS files (
+                    path TEXT PRIMARY KEY,
+                    filename TEXT,
+                    status TEXT,
+                    best_match TEXT,
+                    description TEXT
+                )
+            """)
+            conn.commit()
+
+    def add_files_from_scan(self, file_list):
+        """Adds files as PENDING if they don't exist in the DB."""
+        with sqlite3.connect(self.db_path) as conn:
+            # We use INSERT OR IGNORE so we don't overwrite progress on existing files
+            conn.executemany(
+                "INSERT OR IGNORE INTO files (path, filename, status) VALUES (?, ?, ?)",
+                [(f, os.path.basename(f), 'PENDING') for f in file_list]
+            )
+            conn.commit()
+
+    def get_pending_files(self):
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.execute("SELECT path FROM files WHERE status = 'PENDING'")
+            return [row[0] for row in cursor.fetchall()]
+
+    def mark_success(self, path, best_match, description):
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE files SET status = 'SUCCESS', best_match = ?, description = ? WHERE path = ?",
+                (best_match, description, path)
+            )
+            conn.commit()
+
+    def mark_error(self, path, description):
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE files SET status = 'ERROR', description = ? WHERE path = ?",
+                (description, path)
+            )
+            conn.commit()
+
+    def get_stats(self):
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.execute("SELECT status, COUNT(*) FROM files GROUP BY status")
+            return dict(cursor.fetchall())
+
+# --- UTILITIES ---
 
 def get_user_inputs():
     root = tk.Tk()
     root.withdraw()
     root.attributes("-topmost", True)
-    
-    source_folder = None
-    destination_parent = None
-    sub_folder_name = "Sorted Photos"
-    target_subjects_input = ""
-    
     try:
-        # 1. Select Source
-        source_folder = filedialog.askdirectory(title="Select the folder containing images you want to sort")
-        if not source_folder:
-            return None, None, None, None
-
-        # 2. Select Destination Parent
-        destination_parent = filedialog.askdirectory(title="Select the folder WHERE YOU WANT TO STORE the results")
-        if not destination_parent:
-            return None, None, None, None
-
-        # 3. Name the sub-folder inside that destination
-        name_input = simpledialog.askstring("Folder Name", "What should the master results folder be named?", initialvalue=sub_folder_name)
-        if name_input: 
-            sub_folder_name = name_input
-
-        # 4. Search criteria
-        keywords_input = simpledialog.askstring("Search Criteria", "What are you looking for? (e.g., 'brown dog, blue car')", initialvalue="")
-        if keywords_input: 
-            target_subjects_input = keywords_input
-            
+        source_folder = filedialog.askdirectory(title="Select Source Folder")
+        if not source_folder: return None, None, None, None
+        destination_parent = filedialog.askdirectory(title="Select Destination Parent")
+        if not destination_parent: return None, None, None, None
+        sub_folder_name = simpledialog.askstring("Folder Name", "Master folder name?", initialvalue="Sorted Photos")
+        if not sub_folder_name: sub_folder_name = "Sorted Photos"
+        target_subjects_input = simpledialog.askstring("Search Criteria", "Keywords (e.g. 'dog, car')", initialvalue="")
+        return source_folder, destination_parent, sub_folder_name, target_subjects_input
     finally:
-        root.quit()
         root.destroy()
-        
-    return source_folder, destination_parent, sub_folder_name, target_subjects_input
 
 def create_cancel_window():
     cancel_state = {"requested": False}
@@ -87,57 +125,32 @@ def encode_image_to_base64(image_path):
         return base64.b64encode(buffer.getvalue()).decode('utf-8')
 
 def scan_folder_contents(folder_path):
-    """
-    Recursively crawls the directory. 
-    Returns: (list of images, list of videos, list of gifs, list of other unsupported files)
-    """
-    if not os.path.exists(folder_path): return [], [], [], []
-    image_paths = []
-    video_paths = []
-    gif_paths = []
-    unsupported_paths = []
-    
-    print(f"--- Starting Scan of: {folder_path} ---")
-    
+    image_paths, video_paths, gif_paths, unsupported_paths = [], [], [], []
     for root, _, files in os.walk(folder_path):
         for file in files:
-            if file.startswith('._'):
-                continue
-                
+            if file.startswith('._'): continue
             full_path = os.path.join(root, file)
             ext = file.lower()
-            
-            if any(ext.endswith(e) for e in SUPPORTED_EXTENSIONS):
-                image_paths.append(full_path)
-            elif any(ext.endswith(e) for e in VIDEO_EXTENSIONS):
-                video_paths.append(full_path)
-            elif any(ext.endswith(e) for e in GIF_EXTENSIONS):
-                gif_paths.append(full_path)
-            else:
-                unsupported_paths.append(full_path)
-                
-    print(f"\n[!] SCAN COMPLETE:")
-    print(f"    - Valid Images: {len(image_paths)}")
-    print(f"    - Videos:        {len(video_paths)}")
-    print(f"    - GIFs:          {len(gif_paths)}")
-    print(f"    - Other:         {len(unsupported_paths)}\n")
-    
+            if any(ext.endswith(e) for e in SUPPORTED_EXTENSIONS): image_paths.append(full_path)
+            elif any(ext.endswith(e) for e in VIDEO_EXTENSIONS): video_paths.append(full_path)
+            elif any(ext.endswith(e) for e in GIF_EXTENSIONS): gif_paths.append(full_path)
+            else: unsupported_paths.append(full_path)
     return image_paths, video_paths, gif_paths, unsupported_paths
 
 def get_unique_destination(directory, filename):
     name, ext = os.path.splitext(filename)
     counter = 1
     target_path = os.path.join(directory, filename)
-    
     while os.path.exists(target_path):
         target_path = os.path.join(directory, f"{name}_{counter}{ext}")
         counter += 1
     return target_path
 
+# --- CORE LOGIC ---
+
 def worker_task(img_path, visual_prompt, target_subjects_list):
     filename = os.path.basename(img_path)
     try:
-        # --- STAGE 1: VISION (With Token Limit) ---
         vision_llm = ChatOllama(model=VISUAL_MODEL_NAME, num_predict=VISUAL_TOKEN_LIMIT)
         base64_image = encode_image_to_base64(img_path)
         message = HumanMessage(content=[
@@ -146,17 +159,12 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
         ])
         description = vision_llm.invoke([message]).content.strip().lower()
 
-        # --- STAGE 2: JUDGE (With Token Limit) ---
         judge_llm = ChatOllama(model=JUDGE_MODEL_NAME, num_predict=JUDGE_TOKEN_LIMIT)
-        
-        # --- IMPROVED, SKEPTICAL PROMPT ---
         judge_prompt = (
-            f"You are a highly skeptical and precise image classifier. Your goal is to identify if a subject belongs to a specific category.\n\n"
-            f"RULES:\n"
-            f"1. SEMANTIC MAPPING: Map descriptions to categories (e.g., 'puppy' -> 'dog').\n"
-            f"2. SKEPTICISM: If the image is a document, a receipt, a screenshot of text, or an inanimate object, it is NOT a match. You must return 'none'.\n"
-            f"3. NO HALLUCINATIONS: Do not attempt to find a subject if the image is not a clear representation of a living thing or a specific object from the list.\n"
-            f"4. STRICT OUTPUT: Return ONLY the category name or the word 'none'. No explanations.\n\n"
+            f"You are a highly skeptical and precise image classifier.\n"
+            f"RULES:\n1. SEMANTIC MAPPING: Map descriptions to categories.\n"
+            f"2. SKEPTICISM: If not a clear match, return 'none'.\n"
+            f"3. STRICT OUTPUT: Return ONLY the category name or 'none'.\n\n"
             f"CATEGORIES: {', '.join(target_subjects_list)}\n"
             f"DESCRIPTION: {description}"
         )
@@ -167,194 +175,115 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
         if 'none' not in judgment_raw:
             potential_matches = [m.strip() for m in judgment_raw.split(',')]
             for p in potential_matches:
-                if p in target_subjects_list:
-                    matches.append(p)
+                if p in target_subjects_list: matches.append(p)
 
-        best_match = None
-        if matches:
-            best_match = max(matches, key=len)
+        best_match = max(matches, key=len) if matches else None
 
-        return {
-            "status": "SUCCESS",
-            "filename": filename,
-            "img_path": img_path,
-            "ai_description": description,
-            "best_match": best_match,
-            "error": None
-        }
+        return {"status": "SUCCESS", "filename": filename, "img_path": img_path, "ai_description": description, "best_match": best_match}
     except Exception as e:
-        return {
-            "status": "ERROR",
-            "filename": filename,
-            "img_path": img_path,
-            "ai_description": str(e),
-            "error": str(e)
-        }
+        return {"status": "ERROR", "filename": filename, "img_path": img_path, "ai_description": str(e)}
 
 def main():
     knowledge_folder, destination_parent, sub_folder_name, raw_input_string = get_user_inputs()
-    
-    if not knowledge_folder or not destination_parent: 
-        print("Operation cancelled or folder has not been selected.")
-        return
+    if not knowledge_folder or not destination_parent: return
 
     target_subjects = [s.strip().lower() for s in raw_input_string.split(',') if s.strip()]
-    if not target_subjects: 
-        print("No search criteria provided. Exiting.")
-        return
+    if not target_subjects: return
 
     image_files, video_files, gif_files, other_files = scan_folder_contents(knowledge_folder)
-    
     base_saved_folder = os.path.join(destination_parent, sub_folder_name)
-    if not os.path.exists(base_saved_folder): 
-        os.makedirs(base_saved_folder)
+    if not os.path.exists(base_saved_folder): os.makedirs(base_saved_folder)
 
-    # --- STEP 2: HANDLE VIDEOS ---
-    if video_files:
-        print(f"[!] Copying {len(video_files)} video files to 'Videos' folder...")
-        video_folder = os.path.join(base_saved_folder, "Videos")
-        if not os.path.exists(video_folder): os.makedirs(video_folder)
-        for v_path in video_files:
-            dest_path = get_unique_destination(video_folder, os.path.basename(v_path))
-            shutil.copy2(v_path, dest_path)
-        print("[!] Video copy complete.\n")
+    # --- PRE-PROCESS VIDEOS/GIFS (Non-AI) ---
+    for folder_type, files, folder_name in [("Videos", video_files, "Videos"), ("GIFs", gif_files, "GIFs")]:
+        if files:
+            target_dir = os.path.join(base_saved_folder, folder_name)
+            if not os.path.exists(target_dir): os.makedirs(target_dir)
+            for f in files:
+                shutil.copy2(f, get_unique_destination(target_dir, os.path.basename(f)))
 
-    # --- STEP 3: HANDLE GIFS ---
-    if gif_files:
-        print(f"[!] Copying {len(gif_files)} GIF files to 'GIFs' folder...")
-        gif_folder = os.path.join(base_saved_folder, "GIFs")
-        if not os.path.exists(gif_folder): os.makedirs(gif_folder)
-        for g_path in gif_files:
-            dest_path = get_unique_destination(gif_folder, os.path.basename(g_path))
-            shutil.copy2(g_path, dest_path)
-        print("[!] GIF copy complete.\n")
-
-    # --- STEP 4: HANDLE UNSUPPORTED/OTHER ---
-    if other_files:
-        dialog_root = tk.Tk()
-        dialog_root.withdraw()
-        dialog_root.attributes("-topmost", True)
-        user_wants_to_continue = messagebox.askokcancel(
-            "Notice", 
-            f"There are {len(other_files)} files that are neither images, videos, nor gifs.\n"
-            f"These will be copied to an 'Unsupported Files' folder.\n\n"
-            f"Do you want to continue?"
-        )
-        dialog_root.destroy()
-        
-        if not user_wants_to_continue:
-            print("Operation cancelled by user due to unknown file types.")
-            return
-
-        print(f"[!] Copying {len(other_files)} unsupported files...")
-        unsupported_folder = os.path.join(base_saved_folder, "Unsupported Files")
-        if not os.path.exists(unsupported_folder): os.makedirs(unsupported_folder)
-        for up_path in other_files:
-            dest_path = get_unique_destination(unsupported_folder, os.path.basename(up_path))
-            shutil.copy2(up_path, dest_path)
-        print("[!] Unsupported files copied.\n")
-
-    if not image_files: 
-        print("No valid images found to process. Exiting.")
+    # --- INITIALIZE STATE TRACKER ---
+    # The .db file stays in the same folder as the script
+    db_name = f"sort_state_{os.path.basename(knowledge_folder.rstrip('/'))}.db"
+    tracker = StateTracker(db_name)
+    
+    print(f"[!] Ingesting {len(image_files)} files into manifest...")
+    tracker.add_files_from_scan(image_files)
+    
+    # Get the actual queue (files that are not yet processed)
+    queue = tracker.get_pending_files()
+    
+    if not queue:
+        print("[!] No new images to process. All files are already sorted.")
         return
 
-    print("\n==================================================")
-    print("AI VISION-JUDGE PIPELINE (RECURSIVE MODE)")
-    print(f"Vision: {VISUAL_MODEL_NAME} | Judge: {JUDGE_MODEL_NAME}")
-    print("==================================================")
+    print(f"\n==================================================")
+    print(f"QUEUE SIZE: {len(queue)} | TOTAL KNOWN: {len(image_files)}")
+    print(f"==================================================\n")
+
+    vision_prompt = "Provide a detailed description of this image. Include colors, specific objects, and their characteristics."
     
-    print(f"\n[!] SEARCHING FOR: {', '.join(target_subjects)}")
-    print(f"[!] PROCESSING {len(image_files)} IMAGES...\n")
-
-    stats = {"found": 0, "skipped": 0, "errors": 0}
-    log_file_path = os.path.join(base_saved_folder, "detection_report.csv")
+    pool = multiprocessing.Pool(processes=MAX_WORKERS)
+    cancel_window, cancel_state = create_cancel_window()
     
-    vision_prompt = (
-        "Provide a detailed description of this image. "
-        "Include colors, specific objects, and their characteristics."
-    )
+    try:
+        async_results = []
+        for img in queue:
+            res = pool.apply_async(worker_task, (img, vision_prompt, target_subjects))
+            async_results.append(res)
 
-    with open(log_file_path, mode='w', newline='', encoding='utf-8') as csvfile:
-        log_writer = csv.writer(csvfile)
-        log_writer.writerow(["Timestamp", "Filename", "Found_Subjects", "AI_Description"])
+        completed_count = 0
+        while async_results:
+            cancel_window.update()
+            if cancel_state["requested"]:
+                print("\n[!] Cancellation Requested.")
+                break
 
-        pool = multiprocessing.Pool(processes=MAX_WORKERS)
-        cancel_window, cancel_state = create_cancel_window()
-        cancelled = False
-        
-        try:
-            async_results = []
-            for img in image_files:
-                res = pool.apply_async(worker_task, (img, vision_prompt, target_subjects))
-                async_results.append(res)
-
-            completed_count = 0
-            
-            while async_results:
-                cancel_window.update_idletasks()
-                cancel_window.update()
-                
-                if cancel_state["requested"]:
-                    print("\n[!] Cancellation Requested. Terminating processes...")
-                    cancelled = True
-                    pool.terminate() 
-                    break
-
-                for i in range(len(async_results) - 1, -1, -1):
-                    result_obj = async_results[i]
+            for i in range(len(_ := async_results) - 1, -1, -1):
+                result_obj = async_results[i]
+                if result_obj.ready():
+                    result = result_obj.get()
+                    async_results.pop(i)
+                    completed_count += 1
                     
-                    if result_obj.ready():
-                        result = result_obj.get()
-                        async_results.pop(i) 
-                        completed_count += 1
-                        
-                        filename = result['filename']
-                        img_path = result['img_path']
-                        ai_desc = result['ai_description']
+                    filename = result['filename']
+                    img_path = result['img_path']
+                    ai_desc = result['ai_description']
 
-                        print(f"[{completed_count}/{len(image_files)}] Finished: {filename}", end="\r")
-
-                        if result['status'] == "SUCCESS":
-                            best_match = result['best_match']
-                            
-                            if best_match:
-                                stats["found"] += 1
-                                folder_name = best_match.title()
-                                subject_folder = os.path.join(base_saved_folder, folder_name)
-                                if not os.path.exists(subject_folder): os.makedirs(subject_folder)
-                                
-                                dest_path = get_unique_destination(subject_folder, filename)
-                                shutil.copy2(img_path, dest_path)
-                                
-                                log_writer.writerow([datetime.now(), filename, best_match, ai_desc])
-                            else:
-                                stats["skipped"] += 1
-                                other_folder = os.path.join(base_saved_folder, "Other")
-                                if not os.path.exists(other_folder): os.makedirs(other_folder)
-                                
-                                dest_path = get_unique_destination(other_folder, filename)
-                                shutil.copy2(img_path, dest_path)
-                                
-                                log_writer.writerow([datetime.now(), filename, "NONE", ai_desc])
+                    if result['status'] == "SUCCESS":
+                        best_match = result['best_match']
+                        if best_match:
+                            folder_name = best_match.title()
+                            subject_folder = os.path.join(base_saved_folder, folder_name)
+                            if not os.path.exists(subject_folder): os.makedirs(subject_folder)
+                            shutil.copy2(img_path, get_unique_destination(subject_folder, filename))
+                            tracker.mark_success(img_path, best_match, ai_desc)
                         else:
-                            print(f"\n[!] Error on {filename}: {result['error']}")
-                            log_writer.writerow([datetime.now(), filename, "ERROR", result['error']])
-                            stats["errors"] += 1
+                            other_folder = os.path.join(base_saved_folder, "Other")
+                            if not os.path.exists(other_folder): os.makedirs(other_folder)
+                            shutil.copy2(img_path, get_unique_destination(other_folder, filename))
+                            tracker.mark_success(img_path, "NONE", ai_desc)
+                    else:
+                        tracker.mark_error(img_path, ai_desc)
+                        print(f"\n[!] Error on {filename}: {ai_desc}")
 
-                import time
-                time.sleep(0.1)
+                    print(f"[{completed_count}/{len(queue)}] Finished: {filename}", end="\r")
 
-        except KeyboardInterrupt:
-            cancelled = True
-            pool.terminate()
-        finally:
-            cancel_window.destroy()
-            pool.close()
-            pool.join()
+            import time
+            time.sleep(0.1)
 
+    except KeyboardInterrupt:
+        print("\n[!] Interrupted.")
+    finally:
+        cancel_window.destroy()
+        pool.terminate()
+        pool.close()
+        pool.join()
+
+    final_stats = tracker.get_stats()
     print("\n==================================================")
-    print("SEARCH CANCELLED" if cancelled else "MISSION COMPLETE")
-    print(f"Found: {stats['found']} | Other: {stats['skipped']} | Errors: {stats['errors']}")
+    print(f"PROCESS COMPLETE")
+    print(f"Current Stats: {final_stats}")
     print(f"Results saved in: {base_saved_folder}")
     print("==================================================\n")
 
