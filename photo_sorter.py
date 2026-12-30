@@ -1,17 +1,16 @@
 import base64
 import os
-import glob
 import shutil
 import io
-import csv
 import sqlite3
 import tkinter as tk
 from tkinter import filedialog, simpledialog, messagebox
-from datetime import datetime
 from PIL import Image
+import subprocess
 import time
 import pillow_heif
 import multiprocessing
+from functools import partial
 from langchain_ollama import ChatOllama
 from langchain_core.messages import HumanMessage
 
@@ -51,7 +50,6 @@ class StateTracker:
             conn.commit()
 
     def add_files_from_scan(self, file_list):
-        """Adds files as PENDING if they don't exist in the DB."""
         with sqlite3.connect(self.db_path) as conn:
             conn.executemany(
                 "INSERT OR IGNORE INTO files (path, filename, status) VALUES (?, ?, ?)",
@@ -88,49 +86,68 @@ class StateTracker:
 # --- UTILITIES ---
 
 def get_user_inputs():
+    """Handles all user interaction via popups and file pickers."""
     root = tk.Tk()
     root.withdraw()
     root.attributes("-topmost", True)
     
     source_folder = None
-    destination_parent = None
-    sub_folder_name = "Sorted Photos"
+    target_folder = None
     target_subjects_input = ""
     db_dir = None
+    
+    # Default preferences
+    copy_videos = True
+    copy_gifs = True
+    copy_unsupported = True
     
     try:
         # 1. Select Source
         messagebox.showinfo("Step 1", "In the next window, select the folder containing images you want to sort.")
         source_folder = filedialog.askdirectory(title="Select the folder containing images you want to sort")
-        if not source_folder: return None, None, None, None, None
+        if not source_folder: return None, None, None, None, False, False, False
 
         # 2. Select Destination Parent
-        messagebox.showinfo("Step 2", "In the next window, select the folder WHERE YOU WANT TO STORE the results.")
-        destination_parent = filedialog.askdirectory(title="Select the folder WHERE YOU WANT TO STORE the results")
-        if not destination_parent: return None, None, None, None, None
+        messagebox.showinfo("Step 2", "In the next window, select the folder where you want the results to be stored.")
+        destination_parent = filedialog.askdirectory(title="Select the destination folder")
+        if not destination_parent: return None, None, None, None, False, False, False
 
-        # 3. Name the sub-folder
-        messagebox.showinfo("Step 3", "In the next window, enter the name for your results folder.")
-        name_input = simpledialog.askstring("Folder Name", "What should the master results folder be named?", initialvalue=sub_folder_name)
-        if name_input: 
-            sub_folder_name = name_input
+        # 3. Folder Setup (New vs Existing)
+        messagebox.showinfo("Step 3", "Would you like to CREATE a new sub-folder inside that directory?\n\n"
+                                     "Yes = Create a new folder with a custom name.\n"
+                                     "No = Use the destination folder exactly as it is.")
+        
+        create_new = messagebox.askyesno("Folder Setup", "Do you want to CREATE a new sub-folder?")
+        
+        if create_new:
+            name_input = simpledialog.askstring("New Folder Name", "Enter the name for your new sub-folder:", initialvalue="Sorted Photos")
+            if not name_input: return None, None, None, None, False, False, False
+            target_folder = os.path.join(destination_parent, name_input)
+        else:
+            target_folder = destination_parent
 
-        # 4. Search criteria
-        messagebox.showinfo("Step 4", "In the next window, enter your search criteria (e.g., 'brown dog, blue car').")
-        keywords_input = simpledialog.askstring("Search Criteria", "What are you looking for? (e.g., 'brown dog, blue car')", initialvalue="")
-        if keywords_input: 
-            target_subjects_input = keywords_input
+        # 4. File Type Preferences
+        messagebox.showinfo("Step 4", "Set your file copying preferences:")
+        copy_videos = messagebox.askyesno("File Types", "Do you want to copy VIDEOS to the destination?")
+        copy_gifs = messagebox.askyesno("File Types", "Do you want to copy GIFs to the destination?")
+        copy_unsupported = messagebox.askyesno("File Types", "Do you want to copy UNSUPPORTED files to the destination?")
+
+        # 5. Search criteria
+        messagebox.showinfo("Step 5", "In the next window, enter your search criteria (e.g., 'brown dog, blue car').")
+        keywords_input = simpledialog.askstring("Search Criteria", "What are you looking for?", initialvalue="")
+        if not keywords_input: return None, None, None, None, False, False, False
+        target_subjects_input = keywords_input
             
-        # 5. Select Database Directory
-        messagebox.showinfo("Step 5", "In the next window, select the folder WHERE THE DATABASES should live.")
-        db_dir = filedialog.askdirectory(title="Select the folder WHERE THE DATABASES should live")
-        if not db_dir: return None, None, None, None, None
+        # 6. Select Database Directory
+        messagebox.showinfo("Step 6", "In the next window, select the folder WHERE THE DATABASES should live.")
+        db_dir = filedialog.askdirectory(title="Select the folder for databases")
+        if not db_dir: return None, None, None, None, False, False, False
             
     finally:
         root.quit()
         root.destroy()
         
-    return source_folder, destination_parent, sub_folder_name, target_subjects_input, db_dir
+    return source_folder, target_folder, target_subjects_input, db_dir, copy_videos, copy_gifs, copy_unsupported
 
 def create_cancel_window():
     cancel_state = {"requested": False}
@@ -218,7 +235,6 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
             "best_match": best_match
         }
     except Exception as e:
-        # DETECT TOKEN LIMIT ERRORS
         error_msg = str(e).lower()
         token_keywords = ["token", "limit", "context", "length", "exceeded"]
         is_token_limit_error = any(kw in error_msg for kw in token_keywords)
@@ -232,9 +248,9 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
         }
 
 def main():
-    knowledge_folder, destination_parent, sub_folder_name, raw_input_string, db_dir = get_user_inputs()
+    knowledge_folder, target_folder, raw_input_string, db_dir, copy_videos, copy_gifs, copy_unsupported = get_user_inputs()
     
-    if not knowledge_folder or not destination_parent or not db_dir: 
+    if not knowledge_folder or not target_folder or not db_dir: 
         print("Operation cancelled or a required folder was not selected.")
         return
 
@@ -244,34 +260,28 @@ def main():
         return
 
     image_files, video_files, gif_files, other_files = scan_folder_contents(knowledge_folder)
-    base_saved_folder = os.path.join(destination_parent, sub_folder_name)
-    if not os.path.exists(base_saved_folder): 
-        os.makedirs(base_saved_folder)
+    
+    if not os.path.exists(target_folder): 
+        os.makedirs(target_folder)
 
-    # --- PRE-PROCESS VIDEOS/GIFS ---
-    if video_files:
-        video_folder = os.path.join(base_saved_folder, "Videos")
+    # --- PRE-PROCESS VIDEOS/GIFS/UNSUPPORTED ---
+    if copy_videos and video_files:
+        video_folder = os.path.join(target_folder, "Videos")
         if not os.path.exists(video_folder): os.makedirs(video_folder)
         for v_path in video_files:
             shutil.copy2(v_path, get_unique_destination(video_folder, os.path.basename(v_path)))
 
-    if gif_files:
-        gif_folder = os.path.join(base_saved_folder, "GIFs")
+    if copy_gifs and gif_files:
+        gif_folder = os.path.join(target_folder, "GIFs")
         if not os.path.exists(gif_folder): os.makedirs(gif_folder)
         for g_path in gif_files:
             shutil.copy2(g_path, get_unique_destination(gif_folder, os.path.basename(g_path)))
 
-    if other_files:
-        dialog_root = tk.Tk()
-        dialog_root.withdraw()
-        dialog_root.attributes("-topmost", True)
-        user_wants_to_continue = messagebox.askokcancel("Notice", f"Copy {len(other_files)} unsupported files to 'Unsupported' folder?")
-        dialog_root.destroy()
-        if user_wants_to_continue:
-            unsupported_folder = os.path.join(base_saved_folder, "Unsupported Files")
-            if not os.path.exists(unsupported_folder): os.makedirs(unsupported_folder)
-            for up_path in other_files:
-                shutil.copy2(up_path, get_unique_destination(unsupported_folder, os.path.basename(up_path)))
+    if copy_unsupported and other_files:
+        unsupported_folder = os.path.join(target_folder, "Unsupported Files")
+        if not os.path.exists(unsupported_folder): os.makedirs(unsupported_folder)
+        for up_path in other_files:
+            shutil.copy2(up_path, get_unique_destination(unsupported_folder, os.path.basename(up_path)))
 
     if not image_files: 
         print("No valid images found. Exiting.")
@@ -300,17 +310,15 @@ def main():
 
     vision_prompt = "Provide a detailed description of this image. Include colors, specific objects, and their characteristics."
 
-    # Using a context manager for the pool
+    # Create a partial function that includes the prompt and subjects
+    # This makes it a single-argument function that is picklable
+    worker_with_context = partial(worker_task, visual_prompt=vision_prompt, target_subjects_list=target_subjects)
+
     with multiprocessing.Pool(processes=MAX_WORKERS) as pool:
         cancel_window, cancel_state = create_cancel_window()
         
-        # Helper to wrap the worker task for imap_unordered
-        def task_wrapper(path):
-            return worker_task(path, vision_prompt, target_subjects)
-
         try:
-            # imap_unordered is a generator: highly efficient with file descriptors
-            result_generator = pool.imap_unordered(task_wrapper, queue)
+            result_generator = pool.imap_unordered(worker_with_context, queue)
             completed_count = 0
             
             while completed_count < len(queue):
@@ -321,7 +329,6 @@ def main():
                     break
 
                 try:
-                    # Fetch next result from the generator
                     result = next(result_generator)
                     completed_count += 1
                     
@@ -333,22 +340,20 @@ def main():
                         best_match = result['best_match']
                         if best_match:
                             folder_name = best_match.title()
-                            subject_folder = os.path.join(base_saved_folder, folder_name)
+                            subject_folder = os.path.join(target_folder, folder_name)
                             if not os.path.exists(subject_folder): os.makedirs(subject_folder)
                             shutil.copy2(img_path, get_unique_destination(subject_folder, filename))
                             tracker.mark_success(img_path, best_match, ai_desc)
                         else:
-                            other_folder = os.path.join(base_saved_folder, "Other")
+                            other_folder = os.path.join(target_folder, "Other")
                             if not os.path.exists(other_folder): os.makedirs(other_folder)
                             shutil.copy2(img_path, get_unique_destination(other_folder, filename))
                             tracker.mark_success(img_path, "NONE", ai_desc)
                     else:
-                        # CHECK IF ERROR WAS DUE TO TOKEN LIMIT
                         if result.get('is_token_limit'):
-                            other_folder = os.path.join(base_saved_folder, "Other")
+                            other_folder = os.path.join(target_folder, "Other")
                             if not os.path.exists(other_folder): os.makedirs(other_folder)
                             shutil.copy2(img_path, get_unique_destination(other_folder, filename))
-                            # Mark as success so we don't retry this file in the next run
                             tracker.mark_success(img_path, "NONE_TOKEN_LIMIT", f"Token limit error: {ai_desc}")
                         else:
                             tracker.mark_error(img_path, ai_desc)
@@ -375,7 +380,7 @@ def main():
     print("\n==================================================")
     print("MISSION COMPLETE" if not cancel_state["requested"] else "SEARCH CANCELLED")
     print(f"Stats: {final_stats}")
-    print(f"Results saved in: {base_saved_folder}")
+    print(f"Results saved in: {target_folder}")
     print(f"Database located at: {full_db_path}")
     print("==================================================\n")
 
