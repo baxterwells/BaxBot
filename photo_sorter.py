@@ -50,6 +50,7 @@ class StateTracker:
             conn.commit()
 
     def add_files_from_scan(self, file_list):
+        """Adds files as PENDING if they don't exist in the DB."""
         with sqlite3.connect(self.db_path) as conn:
             conn.executemany(
                 "INSERT OR IGNORE INTO files (path, filename, status) VALUES (?, ?, ?)",
@@ -165,7 +166,6 @@ def get_unique_destination(directory, filename):
     target_path = os.path.join(directory, filename)
     while os.path.exists(target_path):
         target_path = os.path.join(directory, f"{name}_{counter}{ext}")
-        counter +=- 1
         counter += 1
     return target_path
 
@@ -184,9 +184,10 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
 
         judge_llm = ChatOllama(model=JUDGE_MODEL_NAME, num_predict=JUDGE_TOKEN_LIMIT)
         judge_prompt = (
-            f"You are a highly skeptical and precise image classifier.\n"
-            f"RULES:\n1. SEMANTIC MAPPING: Map descriptions to categories.\n"
-            f"2. SKEPTICISM: If not a clear match, return 'none'.\n"
+            f"You are a highly skeptical and precise image classifier.\n\n"
+            f"RULES:\n"
+            f"1. SEMANTIC MAPPING: Map descriptions to categories.\n"
+            f"2. SKEPTICISM: If the image is a document, receipt, or inanimate object, return 'none'.\n"
             f"3. STRICT OUTPUT: Return ONLY the category name or 'none'.\n\n"
             f"CATEGORIES: {', '.join(target_subjects_list)}\n"
             f"DESCRIPTION: {description}"
@@ -198,13 +199,25 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
         if 'none' not in judgment_raw:
             potential_matches = [m.strip() for m in judgment_raw.split(',')]
             for p in potential_matches:
-                if p in target_subjects_list: matches.append(p)
+                if p in target_subjects_list:
+                    matches.append(p)
 
         best_match = max(matches, key=len) if matches else None
 
-        return {"status": "SUCCESS", "filename": filename, "img_path": img_path, "ai_description": description, "best_match": best_match}
+        return {
+            "status": "SUCCESS",
+            "filename": filename,
+            "img_path": img_path,
+            "ai_description": description,
+            "best_match": best_match
+        }
     except Exception as e:
-        return {"status": "ERROR", "filename": filename, "img_path": img_path, "ai_description": str(e)}
+        return {
+            "status": "ERROR",
+            "filename": filename,
+            "img_path": img_path,
+            "ai_description": str(e)
+        }
 
 def main():
     knowledge_folder, destination_parent, sub_folder_name, raw_input_string, db_dir = get_user_inputs()
@@ -223,21 +236,19 @@ def main():
     if not os.path.exists(base_saved_folder): 
         os.makedirs(base_saved_folder)
 
-    # --- STEP 2: HANDLE VIDEOS ---
+    # --- PRE-PROCESS VIDEOS/GIFS ---
     if video_files:
         video_folder = os.path.join(base_saved_folder, "Videos")
         if not os.path.exists(video_folder): os.makedirs(video_folder)
         for v_path in video_files:
             shutil.copy2(v_path, get_unique_destination(video_folder, os.path.basename(v_path)))
 
-    # --- STEP 3: HANDLE GIFS ---
     if gif_files:
         gif_folder = os.path.join(base_saved_folder, "GIFs")
         if not os.path.exists(gif_folder): os.makedirs(gif_folder)
         for g_path in gif_files:
             shutil.copy2(g_path, get_unique_destination(gif_folder, os.path.basename(g_path)))
 
-    # --- STEP 4: HANDLE UNSUPPORTED ---
     if other_files:
         dialog_root = tk.Tk()
         dialog_root.withdraw()
@@ -255,7 +266,6 @@ def main():
         return
 
     # --- STATE TRACKER INITIALIZATION ---
-    # Construct absolute path to the database inside the user-selected db_dir
     db_filename = f"sort_state_{os.path.basename(knowledge_folder.rstrip('/'))}.db"
     full_db_path = os.path.join(db_dir, db_filename)
     
@@ -266,7 +276,6 @@ def main():
     tracker.add_files_from_scan(image_files)
     
     queue = tracker.get_pending_files()
-    
     if not queue:
         print("[!] No new images to process. All files are already processed/sorted.")
         return
@@ -279,27 +288,29 @@ def main():
 
     vision_prompt = "Provide a detailed description of this image. Include colors, specific objects, and their characteristics."
 
-    pool = multiprocessing.Pool(processes=MAX_WORKERS)
-    cancel_window, cancel_state = create_cancel_window()
-    
-    try:
-        async_results = []
-        for img in queue:
-            res = pool.apply_async(worker_task, (img, vision_prompt, target_subjects))
-            async_results.append(res)
+    # Using a context manager for the pool
+    with multiprocessing.Pool(processes=MAX_WORKERS) as pool:
+        cancel_window, cancel_state = create_cancel_window()
+        
+        # Helper to wrap the worker task for imap_unordered
+        def task_wrapper(path):
+            return worker_task(path, vision_prompt, target_subjects)
 
-        completed_count = 0
-        while async_results:
-            cancel_window.update()
-            if cancel_state["requested"]:
-                print("\n[!] Cancellation Requested. Terminating processes...")
-                break
+        try:
+            # imap_unordered is a generator: highly efficient with file descriptors
+            result_generator = pool.imap_unordered(task_wrapper, queue)
+            completed_count = 0
+            
+            while completed_count < len(queue):
+                cancel_window.update()
+                if cancel_state["requested"]:
+                    print("\n[!] Cancellation Requested. Terminating processes...")
+                    pool.terminate()
+                    break
 
-            for i in range(len(async_results) - 1, -1, -1):
-                result_obj = async_results[i]
-                if result_obj.ready():
-                    result = result_obj.get()
-                    async_results.pop(i) 
+                try:
+                    # Fetch next result from the generator
+                    result = next(result_generator)
                     completed_count += 1
                     
                     filename = result['filename']
@@ -313,7 +324,7 @@ def main():
                             subject_folder = os.path.join(base_saved_folder, folder_name)
                             if not os.path.exists(subject_folder): os.makedirs(subject_folder)
                             shutil.copy2(img_path, get_unique_destination(subject_folder, filename))
-                            tracker.mark_success(img__path, best_match, ai_desc)
+                            tracker.mark_success(img_path, best_match, ai_desc)
                         else:
                             other_folder = os.path.join(base_saved_folder, "Other")
                             if not os.path.exists(other_folder): os.makedirs(other_folder)
@@ -325,16 +336,21 @@ def main():
 
                     print(f"[{completed_count}/{len(queue)}] Finished: {filename}", end="\r")
 
-            import time
-            time.sleep(0.1)
+                except StopIteration:
+                    break
+                except Exception as e:
+                    print(f"\n[!] Unexpected error: {e}")
+                    break
 
-    except KeyboardInterrupt:
-        print("\n[!] Interrupted.")
-    finally:
-        cancel_window.destroy()
-        pool.terminate()
-        pool.close()
-        pool.join()
+                import time
+                time.sleep(0.05)
+
+        except KeyboardInterrupt:
+            print("\n[!] Interrupted.")
+        finally:
+            cancel_window.destroy()
+            pool.close()
+            pool.join()
 
     final_stats = tracker.get_stats()
     print("\n==================================================")
