@@ -149,19 +149,18 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
         # --- STAGE 2: JUDGE (With Token Limit) ---
         judge_llm = ChatOllama(model=JUDGE_MODEL_NAME, num_predict=JUDGE_TOKEN_LIMIT)
         
-        # Improved Semantic Prompt
+        # --- IMPROVED, SKEPTICAL PROMPT ---
         judge_prompt = (
-            f"You are an expert image classification engine. Your task is to analyze a description "
-            f"and determine which of the provided categories it best fits into.\n\n"
+            f"You are a highly skeptical and precise image classifier. Your goal is to identify if a subject belongs to a specific category.\n\n"
             f"RULES:\n"
-            f"1. Use semantic reasoning: map descriptions to categories even if the exact words are not present "
-            f"(e.g., if the description mentions a 'puppy', it belongs in the 'dog' category).\n"
-            f"2. If the description does not clearly match any of the provided categories, you MUST respond with exactly one word: 'none'.\n"
-            f"3. Your response must be ONLY the name of the category or the word 'none'. Do not provide explanations or extra text.\n\n"
+            f"1. SEMANTIC MAPPING: Map descriptions to categories (e.g., 'puppy' -> 'dog').\n"
+            f"2. SKEPTICISM: If the image is a document, a receipt, a screenshot of text, or an inanimate object, it is NOT a match. You must return 'none'.\n"
+            f"3. NO HALLUCINATIONS: Do not attempt to find a subject if the image is not a clear representation of a living thing or a specific object from the list.\n"
+            f"4. STRICT OUTPUT: Return ONLY the category name or the word 'none'. No explanations.\n\n"
             f"CATEGORIES: {', '.join(target_subjects_list)}\n"
             f"DESCRIPTION: {description}"
         )
-        
+                
         judgment_raw = judge_llm.invoke([judge_prompt]).content.strip().lower()
         
         matches = []
