@@ -166,6 +166,7 @@ def get_unique_destination(directory, filename):
     target_path = os.path.join(directory, filename)
     while os.path.exists(target_path):
         target_path = os.path.join(directory, f"{name}_{counter}{ext}")
+        counter +=-1
         counter += 1
     return target_path
 
@@ -212,11 +213,17 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
             "best_match": best_match
         }
     except Exception as e:
+        # DETECT TOKEN LIMIT ERRORS: Check if the error message implies a token/context issue
+        error_msg = str(e).lower()
+        token_keywords = ["token", "limit", "context", "length", "exceeded"]
+        is_token_limit_error = any(kw in error_msg for kw in token_keywords)
+
         return {
             "status": "ERROR",
             "filename": filename,
             "img_path": img_path,
-            "ai_description": str(e)
+            "ai_description": str(e),
+            "is_token_limit": is_token_limit_error
         }
 
 def main():
@@ -331,8 +338,16 @@ def main():
                             shutil.copy2(img_path, get_unique_destination(other_folder, filename))
                             tracker.mark_success(img_path, "NONE", ai_desc)
                     else:
-                        tracker.mark_error(img_path, ai_desc)
-                        print(f"\n[!] Error on {filename}: {ai_desc}")
+                        # CHECK IF ERROR WAS DUE TO TOKEN LIMIT
+                        if result.get('is_token_limit'):
+                            other_folder = os.path.join(base_saved_folder, "Other")
+                            if not os.path.exists(other_folder): os.makedirs(other_folder)
+                            shutil.copy2(img_path, get_unique_destination(other_folder, filename))
+                            # Mark as success so we don't retry this file in the next run
+                            tracker.mark_success(img_path, "NONE_TOKEN_LIMIT", f"Token limit error: {ai_desc}")
+                        else:
+                            tracker.mark_error(img_path, ai_desc)
+                            print(f"\n[!] Error on {filename}: {ai_desc}")
 
                     print(f"[{completed_count}/{len(queue)}] Finished: {filename}", end="\r")
 
