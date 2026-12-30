@@ -9,6 +9,7 @@ import tkinter as tk
 from tkinter import filedialog, simpledialog, messagebox
 from datetime import datetime
 from PIL import Image
+import time
 import pillow_heif
 import multiprocessing
 from langchain_ollama import ChatOllama
@@ -361,7 +362,6 @@ def main():
                     print(f"\n[!] Unexpected error: {e}")
                     break
 
-                import time
                 time.sleep(0.05)
 
         except KeyboardInterrupt:
