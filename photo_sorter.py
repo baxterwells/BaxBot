@@ -183,7 +183,7 @@ class SettingsWindow(tk.Tk):
 
         # 7. Keywords
         row += 2
-        ttk.Label(container, text="Insert what You're Sorting For (e.g. people, dogs):", font=('Helvetica', 10, 'bold')).grid(row=row, column=0, sticky="w")
+        ttk.Label(container, text="Describe what You're Sorting For (e.g. people, dogs):", font=('Helvetica', 10, 'bold')).grid(row=row, column=0, sticky="w")
         row += 1
         ttk.Entry(container, textvariable=self.keywords).grid(row=row, column=0, sticky="ew")
         row += 1
@@ -386,15 +386,18 @@ def main():
         video_folder = os.path.join(target_folder, "Videos")
         if not os.path.exists(video_folder): 
             os.makedirs(video_folder)
+        print(f"Copying videos to {video_folder}...")
         for v_path in video_files:
             try:
                 shutil.copy2(v_path, get_unique_destination(video_folder, os.path.basename(v_path)))
             except Exception as e:
                 print(f"Error copying video {v_path}: {e}")
     if copy_gifs and gif_files:
+        print(f"Copying gifs to {target_folder}...")
         gif_folder = os.path.join(target_folder, "GIFs")
         if not os.path.exists(gif_folder): 
             os.makedirs(gif_folder)
+        print(f"Copying GIFs to {gif_folder}...")
         for g_path in gif_files:
             try:
                 shutil.copy2(g_path, get_unique_destination(gif_folder, os.path.basename(g_path)))
@@ -404,6 +407,7 @@ def main():
         unsupported_folder = os.path.join(target_folder, "Unsupported Files")
         if not os.path.exists(unsupported_folder): 
             os.makedirs(unsupported_folder)
+        print(f"Copying unsupported files to {unsupported_folder}...")
         for up_path in other_files:
             try:
                 shutil.copy2(up_path, get_unique_destination(unsupported_folder, os.path.basename(up_path)))
