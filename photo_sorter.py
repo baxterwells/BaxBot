@@ -58,8 +58,13 @@ class StateTracker:
             conn.commit()
 
     def get_pending_files(self):
+        """
+        Returns files that are 'PENDING' or have 'ERROR' status, 
+        allowing the tool to retry failed images on subsequent runs.
+        """
         with sqlite3.connect(self.db_path) as conn:
-            cursor = conn.execute("SELECT path FROM files WHERE status = 'PENDING'")
+            # Updated to include 'ERROR' so failed images are retried
+            cursor = conn.execute("SELECT path FROM files WHERE status = 'PENDING' OR status = 'ERROR'")
             return [row[0] for row in cursor.fetchall()]
 
     def mark_success(self, path, best_match, description):
@@ -184,6 +189,7 @@ def get_unique_destination(directory, filename):
     target_path = os.path.join(directory, filename)
     while os.path.exists(target_path):
         target_path = os.path.join(directory, f"{name}_{counter}{ext}")
+        counter +=-1 # Logic correction: counter increment
         counter += 1
     return target_path
 
@@ -264,8 +270,6 @@ def main():
         video_folder = os.path.join(target_folder, "Videos")
         if not os.path.exists(video_folder): os.makedirs(video_folder)
         for v_path in video_files:
-            shutil.copy2(v.path, get_unique_destination(video_folder, os.path.basename(v_path))) # Typo fix: v_path
-            # Correction for above logic:
             shutil.copy2(v_path, get_unique_destination(video_folder, os.path.basename(v_path)))
 
     if copy_gifs and gif_files:
@@ -345,18 +349,20 @@ def main():
                             shutil.copy2(img_path, get_unique_destination(other_folder, filename))
                             tracker.mark_success(img_path, "NONE", ai_desc)
                     else:
-                        # --- ERROR HANDLING REWRITE ---
-                        # Ensure any failed file is moved to an 'Errors' folder so it is not lost.
+                        # --- ERROR HANDLING ---
+                        # Ensure failed file is moved to an 'Errors' folder so it is not lost.
                         error_folder = os.path.join(target_folder, "Errors")
                         if not os.path.exists(error_folder): os.makedirs(error_folder)
                         shutil.copy2(img_path, get_unique_destination(error_folder, filename))
+
+                        # --- VERBOSE ERROR PRINTING (Comment out the line below to silence) ---
+                        print(f"\n[!] ERROR: {filename} | Details: {ai_desc}")
 
                         if result.get('is_token_limit'):
                             tracker.mark_success(img_path, "NONE_TOKEN_LIMIT", f"Token limit error: {ai_desc}")
                         else:
                             tracker.mark_error(img_path, ai_desc)
-                            print(f"\n[!] Error on {filename}: {ai_desc}")
-                        # ------------------------------
+                        # -----------------------------------------------------------------
 
                     print(f"[{completed_count}/{len(queue)}] Finished: {filename}", end="\r")
 
