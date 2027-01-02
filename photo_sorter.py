@@ -10,6 +10,7 @@ import subprocess
 import time
 import pillow_heif
 import multiprocessing
+import csv  # Added for structured logging
 from functools import partial
 from langchain_ollama import ChatOllama
 from langchain_core.messages import HumanMessage
@@ -23,12 +24,27 @@ JUDGE_MODEL_NAME = "mistral"
 SUPPORTED_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif")
 VIDEO_EXTENSIONS = (".mov", ".mp4", ".mpeg", ".mpg", ".avi", ".mkv", ".wmv", ".flv", ".webm", ".m4v")
 GIF_EXTENSIONS = (".gif",)
-MAX_WORKERS = 2  # Reduced to 2 to prevent memory/timeout issues
+MAX_WORKERS = 2 
 
 VISUAL_TOKEN_LIMIT = 512
 JUDGE_TOKEN_LIMIT = 20
 
 # --- STATE MANAGEMENT ---
+
+class SessionLogger:
+    """Handles structured CSV logging for the current session."""
+    def __init__(self, csv_path):
+        self.csv_path = csv_path
+        # Initialize the CSV file with a header
+        with open(self.csv_path, mode='w', newline='', encoding='utf-8') as f:
+            writer = csv.writer(f)
+            writer.writerow(['filename', 'status', 'description', 'best_match'])
+
+    def log_event(self, filename, status, description, best_match):
+        """Appends a single row to the CSV."""
+        with open(self.csv_path, mode='a', newline='', encoding='utf-8') as f:
+            writer = csv.writer(f)
+            writer.writerow([filename, status, description, best_match])
 
 class StateTracker:
     """Handles the SQLite database for tracking file progress."""
@@ -58,12 +74,7 @@ class StateTracker:
             conn.commit()
 
     def get_pending_files(self):
-        """
-        Returns files that are 'PENDING' or have 'ERROR' status, 
-        allowing the tool to retry failed images on subsequent runs.
-        """
         with sqlite3.connect(self.db_path) as conn:
-            # Updated to include 'ERROR' so failed images are retried
             cursor = conn.execute("SELECT path FROM files WHERE status = 'PENDING' OR status = 'ERROR'")
             return [row[0] for row in cursor.fetchall()]
 
@@ -91,7 +102,6 @@ class StateTracker:
 # --- UTILITIES ---
 
 def get_user_inputs():
-    """Handles all user interaction via popups and file pickers."""
     root = tk.Tk()
     root.withdraw()
     root.attributes("-topmost", True)
@@ -102,45 +112,36 @@ def get_user_inputs():
     db_dir = None
     
     try:
-        # 1. Select Source
-        messagebox.showinfo("Step 1", "In the next window, select the folder containing images you want to sort.")
-        source_folder = filedialog.askdirectory(title="Select the folder containing images you want to sort")
+        messagebox.showinfo("Step 1", "Select the folder containing images you want to sort.")
+        source_folder = filedialog.askdirectory(title="Select source folder")
         if not source_folder: return None, None, None, None, False, False, False
 
-        # 2. Select Destination Parent
-        messagebox.showinfo("Step 2", "In the next window, select the folder where you want the results to be stored.")
-        destination_parent = filedialog.askdirectory(title="Select the destination folder")
+        messagebox.showinfo("Step 2", "Select the folder where results will be stored.")
+        destination_parent = filedialog.askdirectory(title="Select destination folder")
         if not destination_parent: return None, None, None, None, False, False, False
 
-        # 3. Folder Setup
-        messagebox.showinfo("Step 3", "Would you like to CREATE a new sub-folder inside that directory?\n\n"
-                                     "Yes = Create a new folder with a custom name.\n"
-                                     "No = Use the destination folder exactly as it is.")
-        
+        messagebox.showinfo("Step 3", "Create a new sub-folder?")
         create_new = messagebox.askyesno("Folder Setup", "Do you want to CREATE a new sub-folder?")
         
         if create_new:
-            name_input = simpledialog.askstring("New Folder Name", "Enter the name for your new sub-folder:", initialvalue="Sorted Photos")
+            name_input = simpledialog.askstring("New Folder Name", "Enter sub-folder name:", initialvalue="Sorted Photos")
             if not name_input: return None, None, None, None, False, False, False
             target_folder = os.path.join(destination_parent, name_input)
         else:
             target_folder = destination_parent
 
-        # 4. File Type Preferences
-        messagebox.showinfo("Step 4", "Set your file copying preferences:")
-        copy_videos = messagebox.askyesno("File Types", "Do you want to copy VIDEOS to the destination?")
-        copy_gifs = messagebox.askyesno("File Types", "Do you want to copy GIFs to the destination?")
-        copy_unsupported = messagebox.askyesno("File Types", "Do you want to copy UNSUPPORTED files to the destination?")
+        messagebox.showinfo("Step 4", "Set file type preferences:")
+        copy_videos = messagebox.askyesno("File Types", "Copy VIDEOS?")
+        copy_gifs = messagebox.askyesno("FileTypes", "Copy GIFs?")
+        copy_unsupported = messagebox.askyesno("File Types", "Copy UNSUPPORTED?")
 
-        # 5. Search criteria
-        messagebox.showinfo("Step 5", "In the next window, enter your search criteria (e.g., 'brown dog, blue car').")
+        messagebox.showinfo("Step 5", "Enter search criteria (e.g., 'dog, car').")
         keywords_input = simpledialog.askstring("Search Criteria", "What are you looking for?", initialvalue="")
         if not keywords_input: return None, None, None, None, False, False, False
         target_subjects_input = keywords_input
             
-        # 6. Select Database Directory
-        messagebox.showinfo("Step 6", "In the next window, select the folder WHERE THE DATABASES should live.")
-        db_dir = filedialog.askdirectory(title="Select the folder for databases")
+        messagebox.showinfo("Step 6", "Select Database Directory.")
+        db_dir = filedialog.askdirectory(title="Select database folder")
         if not db_dir: return None, None, None, None, False, False, False
             
     finally:
@@ -189,7 +190,6 @@ def get_unique_destination(directory, filename):
     target_path = os.path.join(directory, filename)
     while os.path.exists(target_path):
         target_path = os.path.join(directory, f"{name}_{counter}{ext}")
-        counter +=-1 # Logic correction: counter increment
         counter += 1
     return target_path
 
@@ -264,6 +264,10 @@ def main():
     
     if not os.path.exists(target_folder): 
         os.makedirs(target_folder)
+
+    # --- INITIALIZE LOGGERS ---
+    csv_log_path = os.path.join(target_folder, "process_log.csv")
+    session_logger = SessionLogger(csv_log_path)
 
     # --- PRE-PROCESS VIDEOS/GIFS/UNSUPPORTED ---
     if copy_videos and video_files:
@@ -343,26 +347,33 @@ def main():
                             if not os.path.exists(subject_folder): os.makedirs(subject_folder)
                             shutil.copy2(img_path, get_unique_destination(subject_folder, filename))
                             tracker.mark_success(img_path, best_match, ai_desc)
+                            
+                            # Log to CSV
+                            session_logger.log_event(filename, "SUCCESS", ai_desc, best_match)
                         else:
                             other_folder = os.path.join(target_folder, "Other")
                             if not os.path.exists(other_folder): os.makedirs(other_folder)
                             shutil.copy2(img_path, get_unique_destination(other_folder, filename))
                             tracker.mark_success(img_path, "NONE", ai_desc)
+                            
+                            # Log to CSV
+                            session_logger.log_event(filename, "SUCCESS", ai_desc, "NONE")
                     else:
                         # --- ERROR HANDLING ---
-                        # Ensure failed file is moved to an 'Errors' folder so it is not lost.
                         error_folder = os.path.join(target_folder, "Errors")
                         if not os.path.exists(error_folder): os.makedirs(error_folder)
                         shutil.copy2(img_path, get_unique_destination(error_folder, filename))
 
-                        # --- VERBOSE ERROR PRINTING (Comment out the line below to silence) ---
+                        # --- VERBOSE ERROR PRINTING ---
                         print(f"\n[!] ERROR: {filename} | Details: {ai_desc}")
+
+                        # Log to CSV
+                        session_logger.log_event(filename, "ERROR", ai_desc, "N/A")
 
                         if result.get('is_token_limit'):
                             tracker.mark_success(img_path, "NONE_TOKEN_LIMIT", f"Token limit error: {ai_desc}")
                         else:
                             tracker.mark_error(img_path, ai_desc)
-                        # -----------------------------------------------------------------
 
                     print(f"[{completed_count}/{len(queue)}] Finished: {filename}", end="\r")
 
@@ -387,6 +398,7 @@ def main():
     print(f"Stats: {final_stats}")
     print(f"Results saved in: {target_folder}")
     print(f"Database located at: {full_db_path}")
+    print(f"Audit Log created at: {csv_log_path}")
     print("==================================================\n")
 
 if __name__ == "__main__":
