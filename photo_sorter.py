@@ -40,9 +40,9 @@ class SessionLogger:
         # Check if file exists to determine whether to write header
         file_exists = os.path.isfile(csv_path)
         with open(self.csv_path, mode='a', newline='', encoding='utf-8') as f:
+            writer = csv.writer(f)
             if not file_exists:
-                writer = csv.writer(f)
-            writer.writerow(['filename', 'status', 'description', 'best_match'])
+                writer.writerow(['filename', 'status', 'description', 'best_match'])
 
     def log_event(self, filename, status, description, best_match):
         with open(self.csv_path, mode='a', newline='', encoding='utf-8') as f:
@@ -117,9 +117,9 @@ class SettingsWindow(tk.Tk):
         self.db_dir = tk.StringVar()
         self.folder_mode = tk.IntVar(value=0) # 0: Current, 1: Subfolder
         self.subfolder_name = tk.StringVar()
-        self.copy_videos = tk.BooleanVar(value=True)
-        self.copy_gifs = tk.BooleanVar(value=True)
-        self.copy_unsupported = tk.BooleanVar(value=True)
+        self.copy_videos = tk.BooleanVar(value=False)
+        self.copy_gifs = tk.BooleanVar(value=False)
+        self.copy_unsupported = tk.BooleanVar(value=False)
         self.keywords = tk.StringVar()
         
         self.confirmed = False
@@ -389,18 +389,18 @@ def main():
         video_folder = os.path.join(target_folder, "Videos")
         if not os.path.exists(video_folder): 
             os.makedirs(video_folder)
-        print(f"Copying videos to {video_folder}...")
+        # Count videos in the video folder before copying
+        print(f"Copying {len(video_files)} videos to {video_folder}...")
         for v_path in video_files:
             try:
                 shutil.copy2(v_path, get_unique_destination(video_folder, os.path.basename(v_path)))
             except Exception as e:
                 print(f"Error copying video {v_path}: {e}")
     if copy_gifs and gif_files:
-        print(f"Copying gifs to {target_folder}...")
         gif_folder = os.path.join(target_folder, "GIFs")
         if not os.path.exists(gif_folder): 
             os.makedirs(gif_folder)
-        print(f"Copying GIFs to {gif_folder}...")
+        print(f"Copying {len(gif_files)} GIFs to {gif_folder}...")
         for g_path in gif_files:
             try:
                 shutil.copy2(g_path, get_unique_destination(gif_folder, os.path.basename(g_path)))
@@ -410,7 +410,7 @@ def main():
         unsupported_folder = os.path.join(target_folder, "Unsupported Files")
         if not os.path.exists(unsupported_folder): 
             os.makedirs(unsupported_folder)
-        print(f"Copying unsupported files to {unsupported_folder}...")
+        print(f"Copying {len(other_files)} unsupported files to {unsupported_folder}...")
         for up_path in other_files:
             try:
                 shutil.copy2(up_path, get_unique_destination(unsupported_folder, os.path.basename(up_path)))
