@@ -37,8 +37,11 @@ class SessionLogger:
     """Handles structured CSV logging for the current session."""
     def __init__(self, csv_path):
         self.csv_path = csv_path
-        with open(self.csv_path, mode='w', newline='', encoding='utf-8') as f:
-            writer = csv.writer(f)
+        # Check if file exists to determine whether to write header
+        file_exists = os.path.isfile(csv_path)
+        with open(self.csv_path, mode='a', newline='', encoding='utf-8') as f:
+            if not file_exists:
+                writer = csv.writer(f)
             writer.writerow(['filename', 'status', 'description', 'best_match'])
 
     def log_event(self, filename, status, description, best_match):
