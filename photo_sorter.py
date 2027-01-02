@@ -10,10 +10,11 @@ import subprocess
 import time
 import pillow_heif
 import multiprocessing
-import csv  # Added for structured logging
+import csv
 from functools import partial
 from langchain_ollama import ChatOllama
 from langchain_core.messages import HumanMessage
+from tqdm import tqdm  # Added for Progress Bar and Dashboard
 
 # Register HEIF opener with Pillow
 pillow_heif.register_heif_opener()
@@ -35,13 +36,11 @@ class SessionLogger:
     """Handles structured CSV logging for the current session."""
     def __init__(self, csv_path):
         self.csv_path = csv_path
-        # Initialize the CSV file with a header
         with open(self.csv_path, mode='w', newline='', encoding='utf-8') as f:
             writer = csv.writer(f)
             writer.writerow(['filename', 'status', 'description', 'best_match'])
 
     def log_event(self, filename, status, description, best_match):
-        """Appends a single row to the CSV."""
         with open(self.csv_path, mode='a', newline='', encoding='utf-8') as f:
             writer = csv.writer(f)
             writer.writerow([filename, status, description, best_match])
@@ -105,49 +104,39 @@ def get_user_inputs():
     root = tk.Tk()
     root.withdraw()
     root.attributes("-topmost", True)
-    
     source_folder = None
     target_folder = None
     target_subjects_input = ""
     db_dir = None
-    
     try:
         messagebox.showinfo("Step 1", "Select the folder containing images you want to sort.")
         source_folder = filedialog.askdirectory(title="Select source folder")
         if not source_folder: return None, None, None, None, False, False, False
-
         messagebox.showinfo("Step 2", "Select the folder where results will be stored.")
         destination_parent = filedialog.askdirectory(title="Select destination folder")
         if not destination_parent: return None, None, None, None, False, False, False
-
         messagebox.showinfo("Step 3", "Create a new sub-folder?")
         create_new = messagebox.askyesno("Folder Setup", "Do you want to CREATE a new sub-folder?")
-        
         if create_new:
             name_input = simpledialog.askstring("New Folder Name", "Enter sub-folder name:", initialvalue="Sorted Photos")
             if not name_input: return None, None, None, None, False, False, False
             target_folder = os.path.join(destination_parent, name_input)
         else:
             target_folder = destination_parent
-
         messagebox.showinfo("Step 4", "Set file type preferences:")
         copy_videos = messagebox.askyesno("File Types", "Copy VIDEOS?")
         copy_gifs = messagebox.askyesno("FileTypes", "Copy GIFs?")
         copy_unsupported = messagebox.askyesno("File Types", "Copy UNSUPPORTED?")
-
         messagebox.showinfo("Step 5", "Enter search criteria (e.g., 'dog, car').")
         keywords_input = simpledialog.askstring("Search Criteria", "What are you looking for?", initialvalue="")
         if not keywords_input: return None, None, None, None, False, False, False
         target_subjects_input = keywords_input
-            
         messagebox.showinfo("Step 6", "Select Database Directory.")
         db_dir = filedialog.askdirectory(title="Select database folder")
         if not db_dir: return None, None, None, None, False, False, False
-            
     finally:
         root.quit()
         root.destroy()
-        
     return source_folder, target_folder, target_subjects_input, db_dir, copy_videos, copy_gifs, copy_unsupported
 
 def create_cancel_window():
@@ -250,7 +239,6 @@ def worker_task(img_path, visual_prompt, target_subjects_list):
 
 def main():
     knowledge_folder, target_folder, raw_input_string, db_dir, copy_videos, copy_gifs, copy_unsupported = get_user_inputs()
-    
     if not knowledge_folder or not target_folder or not db_dir: 
         print("Operation cancelled or a required folder was not selected.")
         return
@@ -261,27 +249,22 @@ def main():
         return
 
     image_files, video_files, gif_files, other_files = scan_folder_contents(knowledge_folder)
-    
-    if not os.path.exists(target_folder): 
-        os.makedirs(target_folder)
+    if not os.path.exists(target_folder): os.makedirs(target_folder)
 
-    # --- INITIALIZE LOGGERS ---
     csv_log_path = os.path.join(target_folder, "process_log.csv")
     session_logger = SessionLogger(csv_log_path)
 
-    # --- PRE-PROCESS VIDEOS/GIFS/UNSUPPORTED ---
+    # --- PRE-PROCESS ---
     if copy_videos and video_files:
         video_folder = os.path.join(target_folder, "Videos")
         if not os.path.exists(video_folder): os.makedirs(video_folder)
         for v_path in video_files:
             shutil.copy2(v_path, get_unique_destination(video_folder, os.path.basename(v_path)))
-
     if copy_gifs and gif_files:
         gif_folder = os.path.join(target_folder, "GIFs")
         if not os.path.exists(gif_folder): os.makedirs(gif_folder)
         for g_path in gif_files:
             shutil.copy2(g_path, get_unique_destination(gif_folder, os.path.basename(g_path)))
-
     if copy_unsupported and other_files:
         unsupported_folder = os.path.join(target_folder, "Unsupported Files")
         if not os.path.exists(unsupported_folder): os.makedirs(unsupported_folder)
@@ -292,19 +275,14 @@ def main():
         print("No valid images found. Exiting.")
         return
 
-    # --- STATE TRACKER INITIALIZATION ---
     db_filename = f"sort_state_{os.path.basename(knowledge_folder.rstrip('/'))}.db"
     full_db_path = os.path.join(db_dir, db_filename)
-    
-    print(f"[!] Initializing Database: {full_db_path}")
     tracker = StateTracker(full_db_path)
-    
-    print(f"[!] Ingesting {len(image_files)} files into manifest...")
     tracker.add_files_from_scan(image_files)
     
     queue = tracker.get_pending_files()
     if not queue:
-        print("[!] No new images to process. All files are already processed/sorted.")
+        print("[!] No new images to process.")
         return
 
     print("\n==================================================")
@@ -314,11 +292,13 @@ def main():
     print(f"[!] SEARCHING FOR: {', '.join(target_subjects)}\n")
 
     vision_prompt = "Provide a detailed description of this image. Include colors, specific objects, and their characteristics."
-
     worker_with_context = partial(worker_task, visual_prompt=vision_prompt, target_subjects_list=target_subjects)
 
     with multiprocessing.Pool(processes=MAX_WORKERS) as pool:
         cancel_window, cancel_state = create_cancel_window()
+        
+        # Initialize TQDM Progress Bar
+        pbar = tqdm(total=len(queue), desc="Processing", unit="img")
         
         try:
             result_generator = pool.imap_unordered(worker_with_context, queue)
@@ -347,35 +327,33 @@ def main():
                             if not os.path.exists(subject_folder): os.makedirs(subject_folder)
                             shutil.copy2(img_path, get_unique_destination(subject_folder, filename))
                             tracker.mark_success(img_path, best_match, ai_desc)
-                            
-                            # Log to CSV
                             session_logger.log_event(filename, "SUCCESS", ai_desc, best_match)
                         else:
                             other_folder = os.path.join(target_folder, "Other")
                             if not os.path.exists(other_folder): os.makedirs(other_folder)
                             shutil.copy2(img_path, get_unique_destination(other_folder, filename))
                             tracker.mark_success(img_path, "NONE", ai_desc)
-                            
-                            # Log to CSV
                             session_logger.log_event(filename, "SUCCESS", ai_desc, "NONE")
                     else:
-                        # --- ERROR HANDLING ---
                         error_folder = os.path.join(target_folder, "Errors")
                         if not os.path.exists(error_folder): os.makedirs(error_folder)
                         shutil.copy2(img_path, get_unique_destination(error_folder, filename))
-
-                        # --- VERBOSE ERROR PRINTING ---
-                        print(f"\n[!] ERROR: {filename} | Details: {ai_desc}")
-
-                        # Log to CSV
                         session_logger.log_event(filename, "ERROR", ai_desc, "N/A")
 
                         if result.get('is_token_limit'):
                             tracker.mark_success(img_path, "NONE_TOKEN_LIMIT", f"Token limit error: {ai_desc}")
                         else:
                             tracker.mark_error(img_path, ai_desc)
+                            # Optional: print error to terminal if you want to see them fly by
+                            # print(f"\n[!] ERROR: {filename} | Details: {ai_desc}")
 
-                    print(f"[{completed_count}/{len(queue)}] Finished: {filename}", end="\r")
+                    # --- UPDATE DASHBOARD ---
+                    pbar.update(1)
+                    stats = tracker.get_stats()
+                    # Create a formatted status string for the dashboard
+                    # S=Success, O=Other, E=Error
+                    status_str = f"S:{stats.get('SUCCESS', 0)} | O:{stats.get('Other', 0)} | E:{stats.get('ERROR', 0)}"
+                    pbar.set_postfix_str(status_str)
 
                 except StopIteration:
                     break
@@ -388,6 +366,7 @@ def main():
         except KeyboardInterrupt:
             print("\n[!] Interrupted.")
         finally:
+            pbar.close()
             cancel_window.destroy()
             pool.close()
             pool.join()
@@ -397,8 +376,7 @@ def main():
     print("MISSION COMPLETE" if not cancel_state["requested"] else "SEARCH CANCELLED")
     print(f"Stats: {final_stats}")
     print(f"Results saved in: {target_folder}")
-    print(f"Database located at: {full_db_path}")
-    print(f"Audit Log created at: {csv_log_path}")
+    print(f"Audit Log: {csv_log_path}")
     print("==================================================\n")
 
 if __name__ == "__main__":
