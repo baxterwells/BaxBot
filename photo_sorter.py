@@ -116,7 +116,7 @@ class SettingsWindow(tk.Tk):
         self.subfolder_name = tk.StringVar()
         self.copy_videos = tk.BooleanVar(value=True)
         self.copy_gifs = tk.BooleanVar(value=True)
-        self.copy_unsupported = tk.BooleanVar(value=False)
+        self.copy_unsupported = tk.BooleanVar(value=True)
         self.keywords = tk.StringVar()
         
         self.confirmed = False
@@ -147,28 +147,39 @@ class SettingsWindow(tk.Tk):
         ttk.Label(container, text="Folder Setup:", font=('Helvetica', 10, 'bold')).grid(row=row, column=0, sticky="w")
         row += 1
         ttk.Radiobutton(container, text="Use Current Folder", variable=self.folder_mode, value=0).grid(row=row, column=0, sticky="w")
+        row += 1
         ttk.Radiobutton(container, text="Create New Sub-folder", variable=self.folder_mode, value=1).grid(row=row, column=0, sticky="w", padx=20)
         row += 1
-        ttk.Label(container, text="Sub-folder Name:").grid(row=row, column=0, sticky="w")
         self.sub_entry = ttk.Entry(container, textvariable=self.subfolder_name)
         self.sub_entry.grid(row=row, column=0, sticky="ew", pady=(0, 10))
-        row += 1
+        # Initially hide the subfolder entry
+        self.sub_entry.grid_remove()
+
+        # Bind folder_mode change to show/hide subfolder entry
+        def toggle_subfolder_entry(*args):
+            if self.folder_mode.get() == 1:
+                self.sub_entry.grid()
+            else:
+                self.sub_entry.grid_remove()
+
+        self.folder_mode.trace_add('write', toggle_subfolder_entry)
 
         # 4. Database
+        row += 1
         row = create_row(container, "Directory of Databases:", self.db_dir, row)
 
         # 5. Checkboxes
         row += 1
-        ttk.Checkbutton(container, text="Copy VIDEOS?", variable=self.copy_videos).grid(row=row, column=0, sticky="w")
+        ttk.Checkbutton(container, text="Copy videos?", variable=self.copy_videos).grid(row=row, column=0, sticky="w")
         row += 1
         ttk.Checkbutton(container, text="Copy GIFs?", variable=self.copy_gifs).grid(row=row, column=0, sticky="w")
         row += 1
-        ttk.Checkbutton(container, text="Copy UNSUPPORTED files?", variable=self.copy_unsupported).grid(row=row, column=0, sticky="w")
+        ttk.Checkbutton(container, text="Copy unsupported files?", variable=self.copy_unsupported).grid(row=row, column=0, sticky="w")
         row += 1
 
         # 6. Keywords
         row += 1
-        ttk.Label(container, text="Insert what You're Sorting For (e.g. dog, car):", font=('Helvetica', 10, 'bold')).grid(row=row, column=0, sticky="w")
+        ttk.Label(container, text="Insert what You're Sorting For (e.g. people, dogs):", font=('Helvetica', 10, 'bold')).grid(row=row, column=0, sticky="w")
         row += 1
         ttk.Entry(container, textvariable=self.keywords).grid(row=row, column=0, sticky="ew")
         row += 1
