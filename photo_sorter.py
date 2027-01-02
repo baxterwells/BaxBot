@@ -5,7 +5,7 @@ import io
 import sqlite3
 import sys
 import tkinter as tk
-from tkinter import filedialog, simpledialog, messagebox
+from tkinter import filedialog, messagebox, ttk
 from PIL import Image
 import subprocess
 import time
@@ -99,46 +99,124 @@ class StateTracker:
             cursor = conn.execute("SELECT status, COUNT(*) FROM files GROUP BY status")
             return dict(cursor.fetchall())
 
-# --- UTILITIES ---
+# --- GUI SETTINGS WINDOW ---
 
-def get_user_inputs():
-    root = tk.Tk()
-    root.withdraw()
-    root.attributes("-topmost", True)
-    source_folder = None
-    target_folder = None
-    target_subjects_input = ""
-    db_dir = None
-    try:
-        messagebox.showinfo("Step 1", "Select the folder containing images you want to sort.")
-        source_folder = filedialog.askdirectory(title="Select source folder")
-        if not source_folder: return None, None, None, None, False, False, False
-        messagebox.showinfo("Step 2", "Select the folder where results will be stored.")
-        destination_parent = filedialog.askdirectory(title="Select destination folder")
-        if not destination_parent: return None, None, None, None, False, False, False
-        messagebox.showinfo("Step 3", "Create a new sub-folder?")
-        create_new = messagebox.askyesno("Folder Setup", "Do you want to CREATE a new sub-folder?")
-        if create_new:
-            name_input = simpledialog.askstring("New Folder Name", "Enter sub-folder name:", initialvalue="Sorted Photos")
-            if not name_input: return None, None, None, None, False, False, False
-            target_folder = os.path.join(destination_parent, name_input)
-        else:
-            target_folder = destination_parent
-        messagebox.showinfo("Step 4", "Set file type preferences:")
-        copy_videos = messagebox.askyesno("File Types", "Copy VIDEOS?")
-        copy_gifs = messagebox.askyesno("File Types", "Copy GIFs?")
-        copy_unsupported = messagebox.askyesno("File Types", "Copy UNSUPPORTED files?")
-        messagebox.showinfo("Step 5", "Enter search criteria (e.g., 'dog, car').")
-        keywords_input = simpledialog.askstring("Search Criteria", "What are you looking for?", initialvalue="")
-        if not keywords_input: return None, None, None, None, False, False, False
-        target_subjects_input = keywords_input
-        messagebox.showinfo("Step 6", "Select Database Directory.")
-        db_dir = filedialog.askdirectory(title="Select database folder")
-        if not db_dir: return None, None, None, None, False, False, False
-    finally:
-        root.quit()
-        root.destroy()
-    return source_folder, target_folder, target_subjects_input, db_dir, copy_videos, copy_gifs, copy_unsupported
+class SettingsWindow(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Photo Sorter Configuration")
+        self.geometry("600x650")
+        self.resizable(False, False)
+        
+        # Variables
+        self.src_dir = tk.StringVar()
+        self.dest_dir = tk.StringVar()
+        self.db_dir = tk.StringVar()
+        self.folder_mode = tk.IntVar(value=0) # 0: Current, 1: Subfolder
+        self.subfolder_name = tk.StringVar()
+        self.copy_videos = tk.BooleanVar(value=True)
+        self.copy_gifs = tk.BooleanVar(value=True)
+        self.copy_unsupported = tk.BooleanVar(value=False)
+        self.keywords = tk.StringVar()
+        
+        self.confirmed = False
+        self._build_ui()
+
+    def _build_ui(self):
+        container = ttk.Frame(self, padding="20")
+        container.pack(fill="both", expand=True)
+
+        # Helper to create labeled rows
+        def create_row(parent, label_text, var, row_idx, is_path=True):
+            ttk.Label(parent, text=label_text, font=('Helvetica', 10, 'bold')).grid(row=row_idx, column=0, sticky="w", pady=(10, 0))
+            entry = ttk.Entry(parent, textvariable=var, width=50)
+            entry.grid(row=row_idx+1, column=0, sticky="ew", padx=(0, 5))
+            if is_path:
+                btn = ttk.Button(parent, text="Browse", command=lambda: self._browse_path(var))
+                btn.grid(row=row_idx+1, column=1)
+            return row_idx + 2
+
+        # 1. Source
+        row = create_row(container, "Directory of Photos to be Sorted:", self.src_dir, 0)
+        
+        # 2. Destination
+        row = create_row(container, "Directory where Photos will be Stored:", self.dest_dir, row)
+
+        # 3. Folder Mode
+        row += 1
+        ttk.Label(container, text="Folder Setup:", font=('Helvetica', 10, 'bold')).grid(row=row, column=0, sticky="w")
+        row += 1
+        ttk.Radiobutton(container, text="Use Current Folder", variable=self.folder_mode, value=0).grid(row=row, column=0, sticky="w")
+        ttk.Radiobutton(container, text="Create New Sub-folder", variable=self.folder_mode, value=1).grid(row=row, column=0, sticky="w", padx=20)
+        row += 1
+        ttk.Label(container, text="Sub-folder Name:").grid(row=row, column=0, sticky="w")
+        self.sub_entry = ttk.Entry(container, textvariable=self.subfolder_name)
+        self.sub_entry.grid(row=row, column=0, sticky="ew", pady=(0, 10))
+        row += 1
+
+        # 4. Database
+        row = create_row(container, "Directory of Databases:", self.db_dir, row)
+
+        # 5. Checkboxes
+        row += 1
+        ttk.Checkbutton(container, text="Copy VIDEOS?", variable=self.copy_videos).grid(row=row, column=0, sticky="w")
+        row += 1
+        ttk.Checkbutton(container, text="Copy GIFs?", variable=self.copy_gifs).grid(row=row, column=0, sticky="w")
+        row += 1
+        ttk.Checkbutton(container, text="Copy UNSUPPORTED files?", variable=self.copy_unsupported).grid(row=row, column=0, sticky="w")
+        row += 1
+
+        # 6. Keywords
+        row += 1
+        ttk.Label(container, text="Insert what You're Sorting For (e.g. dog, car):", font=('Helvetica', 10, 'bold')).grid(row=row, column=0, sticky="w")
+        row += 1
+        ttk.Entry(container, textvariable=self.keywords).grid(row=row, column=0, sticky="ew")
+        row += 1
+
+        # Buttons
+        btn_frame = ttk.Frame(container)
+        btn_frame.grid(row=row, column=0, pady=(30, 10), sticky="e")
+        
+        ttk.Button(btn_frame, text="Cancel", command=self.destroy).pack(side="left", padx=5)
+        ttk.Button(btn_frame, text="Confirm", command=self._on_confirm).pack(side="left", padx=5)
+
+    def _browse_path(self, var):
+        path = filedialog.askdirectory()
+        if path:
+            var.set(path)
+
+    def _on_confirm(self):
+        # Validation
+        if not self.src_dir.get() or not self.dest_dir.get() or not self.db_dir.get():
+            messagebox.showerror("Error", "Source, Destination, and Database directories are required.")
+            return
+        if not self.keywords.get():
+            messagebox.showerror("Error", "Please enter search criteria (keywords).")
+            return
+        if self.folder_mode.get() == 1 and not self.subfolder_name.get():
+            messagebox.showerror("Error", "Please provide a name for the sub-folder.")
+            return
+        
+        self.confirmed = True
+        self.destroy()
+
+    def get_data(self):
+        # Calculate final target path based on radio button choice
+        final_target = self.dest_dir.get()
+        if self.folder_mode.get() == 1:
+            final_target = os.path.join(self.dest_dir.get(), self.subfolder_name.get())
+
+        return {
+            "source": self.src_dir.get(),
+            "target": final_target,
+            "db_dir": self.db_dir.get(),
+            "keywords": self.keywords.get(),
+            "copy_videos": self.copy_videos.get(),
+            "copy_gifs": self.copy_gifs.get(),
+            "copy_unsupported": self.copy_unsupported.get()
+        }
+
+# --- UTILITIES ---
 
 def create_cancel_window():
     cancel_state = {"requested": False}
@@ -193,7 +271,6 @@ def get_unique_destination(directory, filename):
 def worker_task(img_path, visual_prompt, target_subjects):
     filename = os.path.basename(img_path)
     
-    # 1. Attempt to Load/Encode Image (Check for Corrupt)
     try:
         base64_image = encode_image_to_base64(img_path)
     except Exception as e:
@@ -204,9 +281,7 @@ def worker_task(img_path, visual_prompt, target_subjects):
             "ai_description": f"Pillow/Encoding Error: {str(e)}"
         }
 
-    # 2. Attempt LLM Chain (Check for Model/Timeout)
     try:
-        # Vision Stage
         vision_llm = ChatOllama(model=VISUAL_MODEL_NAME, num_predict=VISUAL_TOKEN_LIMIT)
         message = HumanMessage(content=[
             {"type": "text", "text": visual_prompt},
@@ -214,7 +289,6 @@ def worker_task(img_path, visual_prompt, target_subjects):
         ])
         description = vision_llm.invoke([message]).content.strip().lower()
 
-        # Judge Stage
         judge_llm = ChatOllama(model=JUDGE_MODEL_NAME, num_predict=JUDGE_TOKEN_LIMIT)
         judge_prompt = (
             f"You are a highly skeptical and precise image classifier.\n\n"
@@ -246,7 +320,6 @@ def worker_task(img_path, visual_prompt, target_subjects):
 
     except Exception as e:
         err_str = str(e).lower()
-        # Check for timeout keywords in the exception string
         if any(kw in err_str for kw in ["timeout", "timed out", "deadline"]):
             return {
                 "status": "ERR_TIMEOUT",
@@ -263,10 +336,23 @@ def worker_task(img_path, visual_prompt, target_subjects):
             }
 
 def main():
-    knowledge_folder, target_folder, raw_input_string, db_dir, copy_videos, copy_gifs, copy_unsupported = get_user_inputs()
-    if not knowledge_folder or not target_folder or not db_dir: 
-        print("Operation cancelled or a required folder was not selected.")
+    # Launch the Unified Settings Window
+    app = SettingsWindow()
+    app.mainloop()
+
+    # Check if user confirmed or just closed the window
+    if not app.confirmed:
+        print("Operation cancelled or configuration incomplete.")
         return
+
+    config = app.get_data()
+    knowledge_folder = config['source']
+    target_folder = config['target']
+    raw_input_string = config['keywords']
+    db_dir = config['db_dir']
+    copy_videos = config['copy_videos']
+    copy_gifs = config['copy_gifs']
+    copy_unsupported = config['copy_unsupported']
 
     target_subjects = [s.strip().lower() for s in raw_input_string.split(',') if s.strip()]
     if not target_subjects: 
@@ -335,7 +421,6 @@ def main():
     with multiprocessing.Pool(processes=MAX_WORKERS) as pool:
         cancel_window, cancel_state = create_cancel_window()
         
-        # Create progress bar with custom formatting
         pbar = tqdm(total=len(queue), desc="Processing", unit="img", file=sys.stdout, colour='cyan')
         
         try:
@@ -385,15 +470,12 @@ def main():
                                 print(f"Error copying image {img_path}: {e}")
                                 tracker.mark_error(img_path, f"Copy Error: {str(e)}")
                     else:
-                        # Handle all ERR_ statuses here
                         error_folder = os.path.join(target_folder, "Errors")
                         if not os.path.exists(error_folder): 
                             os.makedirs(error_folder)
                         try:
                             shutil.copy2(img_path, get_unique_destination(error_folder, filename))
                             session_logger.log_event(filename, status, ai_desc, "N/A")
-                            
-                            # Log specifically to the database for the UI/Tracking
                             tracker.mark_error(img_path, f"{status}: {ai_desc}")
                             print(f"\nError with processing image {filename}: {ai_desc}")
                         except Exception as e:
@@ -401,11 +483,7 @@ def main():
                             tracker.mark_error(img_path, f"Copy Error: {str(e)}")
 
                     pbar.update(1)
-                    stats = tracker.get_stats()
-                    success_count = stats.get('SUCCESS', 0)
-                    # print(f"Progress: {completed_count}/{len(queue)}", end="\r")
                 except StopIteration:
-                    # Handle case where generator is exhausted
                     break
                 except Exception as e:
                     print(f"Unexpected error in processing results: {e}")
