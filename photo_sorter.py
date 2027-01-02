@@ -168,8 +168,12 @@ class SettingsWindow(tk.Tk):
         row += 1
         row = create_row(container, "Directory of Databases:", self.db_dir, row)
 
-        # 5. Checkboxes
+        # 5. Filetype Choices Heading
+        row += 2
+        ttk.Label(container, text="Filetype Choices:", font=('Helvetica', 10, 'bold')).grid(row=row, column=0, sticky="w")
         row += 1
+
+        # 6. Checkboxes
         ttk.Checkbutton(container, text="Copy videos?", variable=self.copy_videos).grid(row=row, column=0, sticky="w")
         row += 1
         ttk.Checkbutton(container, text="Copy GIFs?", variable=self.copy_gifs).grid(row=row, column=0, sticky="w")
@@ -177,8 +181,8 @@ class SettingsWindow(tk.Tk):
         ttk.Checkbutton(container, text="Copy unsupported files?", variable=self.copy_unsupported).grid(row=row, column=0, sticky="w")
         row += 1
 
-        # 6. Keywords
-        row += 1
+        # 7. Keywords
+        row += 2
         ttk.Label(container, text="Insert what You're Sorting For (e.g. people, dogs):", font=('Helvetica', 10, 'bold')).grid(row=row, column=0, sticky="w")
         row += 1
         ttk.Entry(container, textvariable=self.keywords).grid(row=row, column=0, sticky="ew")
