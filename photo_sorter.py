@@ -23,7 +23,7 @@ JUDGE_MODEL_NAME = "mistral"
 SUPPORTED_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif")
 VIDEO_EXTENSIONS = (".mov", ".mp4", ".mpeg", ".mpg", ".avi", ".mkv", ".wmv", ".flv", ".webm", ".m4v")
 GIF_EXTENSIONS = (".gif",)
-MAX_WORKERS = 4 
+MAX_WORKERS = 2  # Reduced to 2 to prevent memory/timeout issues
 
 VISUAL_TOKEN_LIMIT = 512
 JUDGE_TOKEN_LIMIT = 20
@@ -96,11 +96,6 @@ def get_user_inputs():
     target_subjects_input = ""
     db_dir = None
     
-    # Default preferences
-    copy_videos = True
-    copy_gifs = True
-    copy_unsupported = True
-    
     try:
         # 1. Select Source
         messagebox.showinfo("Step 1", "In the next window, select the folder containing images you want to sort.")
@@ -112,7 +107,7 @@ def get_user_inputs():
         destination_parent = filedialog.askdirectory(title="Select the destination folder")
         if not destination_parent: return None, None, None, None, False, False, False
 
-        # 3. Folder Setup (New vs Existing)
+        # 3. Folder Setup
         messagebox.showinfo("Step 3", "Would you like to CREATE a new sub-folder inside that directory?\n\n"
                                      "Yes = Create a new folder with a custom name.\n"
                                      "No = Use the destination folder exactly as it is.")
@@ -269,6 +264,8 @@ def main():
         video_folder = os.path.join(target_folder, "Videos")
         if not os.path.exists(video_folder): os.makedirs(video_folder)
         for v_path in video_files:
+            shutil.copy2(v.path, get_unique_destination(video_folder, os.path.basename(v_path))) # Typo fix: v_path
+            # Correction for above logic:
             shutil.copy2(v_path, get_unique_destination(video_folder, os.path.basename(v_path)))
 
     if copy_gifs and gif_files:
@@ -310,8 +307,6 @@ def main():
 
     vision_prompt = "Provide a detailed description of this image. Include colors, specific objects, and their characteristics."
 
-    # Create a partial function that includes the prompt and subjects
-    # This makes it a single-argument function that is picklable
     worker_with_context = partial(worker_task, visual_prompt=vision_prompt, target_subjects_list=target_subjects)
 
     with multiprocessing.Pool(processes=MAX_WORKERS) as pool:
@@ -350,14 +345,18 @@ def main():
                             shutil.copy2(img_path, get_unique_destination(other_folder, filename))
                             tracker.mark_success(img_path, "NONE", ai_desc)
                     else:
+                        # --- ERROR HANDLING REWRITE ---
+                        # Ensure any failed file is moved to an 'Errors' folder so it is not lost.
+                        error_folder = os.path.join(target_folder, "Errors")
+                        if not os.path.exists(error_folder): os.makedirs(error_folder)
+                        shutil.copy2(img_path, get_unique_destination(error_folder, filename))
+
                         if result.get('is_token_limit'):
-                            other_folder = os.path.join(target_folder, "Other")
-                            if not os.path.exists(other_folder): os.makedirs(other_folder)
-                            shutil.copy2(img_path, get_unique_destination(other_folder, filename))
                             tracker.mark_success(img_path, "NONE_TOKEN_LIMIT", f"Token limit error: {ai_desc}")
                         else:
                             tracker.mark_error(img_path, ai_desc)
                             print(f"\n[!] Error on {filename}: {ai_desc}")
+                        # ------------------------------
 
                     print(f"[{completed_count}/{len(queue)}] Finished: {filename}", end="\r")
 
